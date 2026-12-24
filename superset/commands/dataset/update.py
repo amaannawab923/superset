@@ -22,7 +22,9 @@ from functools import partial
 from typing import Any, cast, Optional
 from uuid import UUID
 
+from flask import current_app
 from flask_appbuilder.models.sqla import Model
+from flask_babel import gettext as _
 from marshmallow import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -63,7 +65,17 @@ from superset.connectors.sqla.partition_mapping import (
     validate_partition_mapping,
     validate_transform,
 )
+from superset.daos.dashboard import DashboardDAO
 from superset.daos.dataset import DatasetDAO, find_invalid_date_format_column
+from superset.dashboards.timezone_guard import (
+    conflicts_introduced,
+    find_time_filter_conflicts,
+    MixedZoneConflict,
+    TIME_FILTER_TYPE,
+    zone_label,
+    zones_behave_alike,
+)
+from superset.datasets.rls_timezone import report_moved_rls_boundary
 from superset.datasets.schemas import (
     FolderSchema,
     get_default_time_filter,
@@ -77,7 +89,9 @@ from superset.exceptions import (
     SupersetParseError,
     SupersetSecurityException,
 )
+from superset.extensions import feature_flag_manager
 from superset.models.core import Database
+from superset.models.dashboard import Dashboard
 from superset.models.helpers import (
     parse_template_params,
     template_params_equivalent,
@@ -92,8 +106,20 @@ from superset.time_range_limits.policy import (
 )
 from superset.utils import json
 from superset.utils.decorators import on_error, transaction
+from superset.utils.temporal_semantics import (
+    CONFIG_DEFAULT_KEY,
+    FEATURE_FLAG,
+    resolve_temporal_semantics,
+)
 
 logger = logging.getLogger(__name__)
+
+ZoneChange = tuple[
+    list[tuple[Dashboard, list[MixedZoneConflict] | None]], str | None, str | None
+]
+
+#: A dataset can be on hundreds of dashboards.
+MAX_NAMED_DASHBOARDS = 5
 
 # Default folder UUIDs matching the frontend constants.
 # Stored as strings so comparisons work whether obj["uuid"] is str or UUID.
@@ -102,6 +128,22 @@ DEFAULT_COLUMNS_FOLDER_UUID = "83a7ae8f-2e8a-4f2b-a8cb-ebaebef95b9b"
 DEFAULT_FOLDER_UUIDS = frozenset(
     {DEFAULT_METRICS_FOLDER_UUID, DEFAULT_COLUMNS_FOLDER_UUID}
 )
+
+
+def _readable_dashboard_ids(dashboards: list[Dashboard]) -> set[int]:
+    """
+    The ids of the dashboards that the caller can list, found with one query. Empty
+    when that cannot be decided, for example outside a request.
+    """
+    try:
+        ids = [dashboard.id for dashboard in dashboards]
+        return {dashboard.id for dashboard in DashboardDAO.find_by_ids(ids)}
+    except Exception:  # pylint: disable=broad-except
+        logger.debug(
+            "Could not resolve dashboard access for a time zone warning",
+            exc_info=True,
+        )
+        return set()
 
 
 def _keep_case_only_match(derived: str | None, *candidates: str | None) -> str | None:
@@ -156,6 +198,8 @@ class UpdateDatasetCommand(UpdateMixin, BaseCommand):
         self._location_changed: bool | None = None
         self._preserve_existing_columns = preserve_existing_columns
         self._properties["override_columns"] = override_columns
+        #: Filled by ``run``, for the caller to show. Never errors.
+        self.timezone_warnings: list[str] = []
 
     @transaction(
         on_error=partial(
@@ -170,17 +214,135 @@ class UpdateDatasetCommand(UpdateMixin, BaseCommand):
     def run(self) -> Model:
         self.validate()
         assert self._model
+        # Before the write, while the model still holds the old zone.
+        requested_change = self._requested_zone_change()
+        zone_change = self._snapshot_zone_change(requested_change)
         store_updated_timezone(cast(SqlaTable, self._model), self._properties)
-        return DatasetDAO.update(
+        model = DatasetDAO.update(
             self._model,
             attributes=self._properties,
             preserve_existing_metrics=self._preserve_existing_metrics,
             delete_metric_ids=self._delete_metric_ids,
         )
+        if requested_change is not None:
+            if warning := report_moved_rls_boundary(model, requested_change[0]):
+                self.timezone_warnings.append(warning)
+        if zone_change is not None:
+            self._warn_about_new_mixed_zone_filters(zone_change)
+        return model
 
     def _resolve_timezone(self) -> str | None:
         """The dataset's own time zone after this update."""
         return resolve_updated_timezone(cast(SqlaTable, self._model), self._properties)
+
+    def _requested_zone_change(self) -> tuple[str | None, str | None] | None:
+        """
+        ``(old zone, new zone)`` when this request changes how the dataset
+        behaves in time, else ``None``. A fault here never fails the save.
+        """
+        if not feature_flag_manager.is_feature_enabled(FEATURE_FLAG):
+            return None
+        try:
+            model = cast(SqlaTable, self._model)
+            database = self._properties.get("database") or model.database
+            engine_spec = database.db_engine_spec
+            old_zone = model.temporal_semantics.zone_name
+            new_zone = resolve_temporal_semantics(
+                dataset_zone_name=self._resolve_timezone(),
+                deployment_default=current_app.config.get(CONFIG_DEFAULT_KEY),
+                engine_supports_bucketing=engine_spec.supports_timezone_bucketing,
+                feature_enabled=True,
+            ).zone_name
+            if zones_behave_alike(old_zone, new_zone):
+                return None
+            return old_zone, new_zone
+        except Exception:  # pylint: disable=broad-except
+            logger.exception("Could not determine whether this edit changes the zone")
+            return None
+
+    def _time_filter_dashboards(self) -> list[Dashboard]:
+        """Dashboards on this dataset that carry a native time filter at all."""
+        ids = [
+            dashboard.id
+            for dashboard in DatasetDAO.get_related_objects(self._model_id)[
+                "dashboards"
+            ]
+            if dashboard.json_metadata and TIME_FILTER_TYPE in dashboard.json_metadata
+        ]
+        return DatasetDAO.get_dashboards_with_datasets(ids) if ids else []
+
+    def _snapshot_zone_change(
+        self, change: tuple[str | None, str | None] | None
+    ) -> ZoneChange | None:
+        """
+        Before the write: the time-filter conflicts each dashboard on this
+        dataset already holds, so only a conflict this edit creates is reported.
+        """
+        try:
+            if change is None:
+                return None
+            before = [
+                (dashboard, find_time_filter_conflicts(dashboard))
+                for dashboard in self._time_filter_dashboards()
+            ]
+            if not before:
+                return None
+            return before, *change
+        except Exception:  # pylint: disable=broad-except
+            logger.exception("Could not inspect dashboards for a time zone change")
+            return None
+
+    def _warn_about_new_mixed_zone_filters(self, snapshot: ZoneChange) -> None:
+        """
+        Warn once about the dashboards whose time filter now spans different zones.
+
+        The caller may not have access to every dashboard on the dataset, so those
+        are only counted.
+        """
+        before, old_zone, new_zone = snapshot
+        model = cast(SqlaTable, self._model)
+        try:
+            affected = [
+                dashboard
+                for dashboard, previous in before
+                if conflicts_introduced(previous, find_time_filter_conflicts(dashboard))
+            ]
+            if not affected:
+                return
+            readable_ids = _readable_dashboard_ids(affected)
+            readable = [
+                dashboard for dashboard in affected if dashboard.id in readable_ids
+            ]
+            parts = [
+                f'"{dashboard.dashboard_title}" (id {dashboard.id})'
+                for dashboard in readable[:MAX_NAMED_DASHBOARDS]
+            ]
+            if more := len(readable) - len(parts):
+                parts.append(_("%(count)s more", count=more))
+            if withheld := len(affected) - len(readable):
+                parts.append(
+                    _("%(count)s dashboard(s) you cannot access", count=withheld)
+                )
+            warning = _(
+                'Dataset "%(dataset)s" (id %(dataset_id)s) changed time zone from '
+                "%(old)s to %(new)s. A time filter on these dashboards now covers "
+                "datasets in different time zones, so one time range means different "
+                "intervals: %(dashboards)s.",
+                dataset=model.table_name,
+                dataset_id=model.id,
+                old=zone_label(old_zone),
+                new=zone_label(new_zone),
+                dashboards=", ".join(parts),
+            )
+        except Exception:  # pylint: disable=broad-except
+            logger.exception("Could not inspect dashboards for a time zone change")
+            return
+        logger.warning(
+            "%s All affected dashboard ids: %s",
+            warning,
+            sorted(dashboard.id for dashboard in affected),
+        )
+        self.timezone_warnings.append(warning)
 
     def validate(self) -> None:
         exceptions: list[ValidationError] = []

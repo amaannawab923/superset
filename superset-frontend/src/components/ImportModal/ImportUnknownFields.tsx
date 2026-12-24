@@ -24,6 +24,7 @@ import { SupersetTheme } from '@apache-superset/core/theme';
 import { Checkbox } from '@superset-ui/core/components';
 import type { CheckboxChangeEvent } from '@superset-ui/core/components/Checkbox/types';
 import { addWarningToast } from 'src/components/MessageToasts/actions';
+import { SAVE_WARNING_TOAST } from 'src/dashboard/util/saveWarnings';
 import { antdWarningAlertStyles } from './styles';
 
 interface ImportUnknownFieldsProps {
@@ -86,6 +87,7 @@ export const useImportWarningsToast = (importWarnings: string[]) => {
             'Imported with warnings (a field listed by its file name is not recognized by this version of Superset and was skipped): %s',
             importWarnings.join(', '),
           ),
+          SAVE_WARNING_TOAST,
         ),
       );
     }

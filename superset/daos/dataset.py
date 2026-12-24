@@ -22,7 +22,7 @@ from typing import Any, Dict, List
 
 from sqlalchemy import or_, select
 from sqlalchemy.exc import NoSuchTableError, SQLAlchemyError
-from sqlalchemy.orm import joinedload, Query
+from sqlalchemy.orm import joinedload, Query, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
 from superset.connectors.sqla.models import (
@@ -224,6 +224,16 @@ class DatasetDAO(BaseDAO[SqlaTable]):
                 db.session.query(Dashboard).filter(Dashboard.id.in_(extra_ids)).all()
             )
         return {"charts": charts, "dashboards": dashboards}
+
+    @staticmethod
+    def get_dashboards_with_datasets(dashboard_ids: list[int]) -> list[Dashboard]:
+        """Return the dashboards with their charts and the datasets of those loaded."""
+        return (
+            db.session.query(Dashboard)
+            .options(selectinload(Dashboard.slices).selectinload(Slice.table))
+            .filter(Dashboard.id.in_(dashboard_ids))
+            .all()
+        )
 
     @staticmethod
     def get_charts_for_datasets(dataset_ids: list[int]) -> list[Slice]:

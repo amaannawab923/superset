@@ -165,6 +165,23 @@ SELECT from_utc_timestamp('2024-07-01 12:00:00', 'Asia/Tokyo');
   leave the range that Python can read once they are converted. A chart that groups such a row fails with `year 10000
   is out of range`. Exclude the row with a time range, or store `NULL` instead.
 
+### Warnings about time zones
+
+Superset saves these changes, and returns and logs a warning:
+
+- A dashboard has a time filter that covers datasets in different time zones, so that "today" is a different
+  interval for each. The check runs when a dashboard is saved, copied or imported, and when the time zone of a
+  dataset is changed in the editor or through the REST API.
+- The time zone of a dataset changes and a row-level security rule on it uses `get_time_filter`, so that the rule
+  allows a different time window. The log line names the rules and the user.
+
+The tools of the MCP service log these warnings but do not return them. A dashboard created from an old version logs
+them only too. Moving a chart to a dataset in another time zone is not checked. Two time zones that have had the same
+offsets since 2020 count as the same.
+
+`DATASET_TIMEZONE_DEFAULT` changes the time zone of many datasets at once without these warnings. Check your row-level
+security rules that use `get_time_filter` before you set it.
+
 ### Turning it off
 
 Set the feature flag to `False` and restart the web servers and the workers. `DATASET_TIMEZONE_DEFAULT` then has

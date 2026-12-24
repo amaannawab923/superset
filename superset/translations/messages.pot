@@ -244,6 +244,14 @@ msgid "%(count)s additional restricted %(label)s"
 msgstr ""
 
 #, python-format
+msgid "%(count)s dashboard(s) you cannot access"
+msgstr ""
+
+#, python-format
+msgid "%(count)s dataset(s) you cannot access"
+msgstr ""
+
+#, python-format
 msgid "%(count)s dependent asset is archived."
 msgid_plural "%(count)s dependent assets are archived."
 msgstr[0] ""
@@ -1992,6 +2000,10 @@ msgid "Affected Dashboards"
 msgstr ""
 
 msgid "Affected Datasets"
+msgstr ""
+
+#, python-format
+msgid "Affected rules: %(names)s."
 msgstr ""
 
 msgid "After"
@@ -5903,6 +5915,14 @@ msgid "Databases"
 msgstr ""
 
 msgid "Dataset"
+msgstr ""
+
+#, python-format
+msgid "Dataset \"%(dataset)s\" (id %(dataset_id)s) changed time zone from %(old)s to %(new)s. A time filter on these dashboards now covers datasets in different time zones, so one time range means different intervals: %(dashboards)s."
+msgstr ""
+
+#, python-format
+msgid "Dataset \"%(dataset)s\" (id %(dataset_id)s) changed time zone from %(old)s to %(new)s. This moves the time window of row-level security rules that use %(macro)s. Ask the owner of the rules to check them."
 msgstr ""
 
 #, python-format
@@ -11766,6 +11786,10 @@ msgstr ""
 msgid "Number formatting"
 msgstr ""
 
+#, python-format
+msgid "Number of affected rules: %(count)s."
+msgstr ""
+
 msgid "Number of buckets to group data"
 msgstr ""
 
@@ -17466,6 +17490,10 @@ msgstr ""
 msgid "The time column for the visualization. Note that you can define arbitrary expression that return a DATETIME column in the table. Also note that the filter below is applied against this column or expression"
 msgstr ""
 
+#, python-format
+msgid "The time filter \"%(name)s\" targets datasets with different time zones, so one time range would mean different intervals: %(detail)s. Give these datasets the same time zone, or narrow the filter's scope to datasets in a single zone."
+msgstr ""
+
 msgid "The time granularity for the visualization. Note that you can type and use simple natural language as in `10 seconds`, `1 day` or `56 weeks`"
 msgstr ""
 
@@ -21992,6 +22020,9 @@ msgid "no SQL validator is configured for %(engine_spec)s"
 msgstr ""
 
 msgid "no future dates"
+msgstr ""
+
+msgid "no time zone set"
 msgstr ""
 
 msgid "not containing"

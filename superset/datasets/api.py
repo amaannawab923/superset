@@ -1044,6 +1044,13 @@ class DatasetRestApi(SoftDeleteApiMixin, BaseSupersetModelRestApi):
                         description: >-
                           Deterministic version_uuid of the live row after
                           this update. Null when version capture is disabled.
+                      warnings:
+                        type: array
+                        items:
+                          type: string
+                        description: >-
+                          Effects of a new time zone on dashboards and row-level
+                          security rules. Absent when there are none.
             400:
               $ref: '#/components/responses/400'
             401:
@@ -1178,7 +1185,8 @@ class DatasetRestApi(SoftDeleteApiMixin, BaseSupersetModelRestApi):
             # whose failure modes are honest. Consequence the
             # version-history UI must tolerate: one logical save can
             # surface as two version transactions stamped the same second.
-            changed_model = UpdateDatasetCommand(pk, item, override_columns).run()
+            update_command = UpdateDatasetCommand(pk, item, override_columns)
+            changed_model = update_command.run()
             # Capture the post-update identifiers BEFORE the refresh:
             # RefreshDatasetCommand commits its own transaction, so reading
             # afterwards would attribute the refresh's version to the
@@ -1205,6 +1213,11 @@ class DatasetRestApi(SoftDeleteApiMixin, BaseSupersetModelRestApi):
                 new_transaction_id=new_info.transaction_id,
                 old_version_uuid=old_info.version_uuid,
                 new_version_uuid=new_info.version_uuid,
+                **(
+                    {"warnings": update_command.timezone_warnings}
+                    if update_command.timezone_warnings
+                    else {}
+                ),
             )
             set_version_etag(response, etag_version_uuid)
         except DatasetNotFoundError:

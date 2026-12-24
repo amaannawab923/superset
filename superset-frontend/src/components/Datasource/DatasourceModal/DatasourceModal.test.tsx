@@ -30,6 +30,8 @@ import fetchMock from 'fetch-mock';
 import { SupersetClient } from '@superset-ui/core';
 import { Constants } from '@superset-ui/core/components';
 import mockDatasource from 'spec/fixtures/mockDatasource';
+import { ADD_TOAST } from 'src/components/MessageToasts/actions';
+import { ToastType, type ToastMeta } from 'src/components/MessageToasts/types';
 import React from 'react';
 import DatasourceModalComponent, { buildExtraJsonObject } from '.';
 
@@ -45,6 +47,9 @@ const SAVE_DATASOURCE_ENDPOINT = 'glob:*/api/v1/dataset/7?override_columns=*';
 const GET_DATASOURCE_ENDPOINT = 'glob:*/api/v1/dataset/7';
 const GET_DATABASE_ENDPOINT = 'glob:*/api/v1/database/?q=*';
 const SOURCE_COLUMNS_ENDPOINT = 'glob:*/datasource/external_metadata_by_name/*';
+
+// What the mocked dataset PUT answers with.
+let putBody: Record<string, unknown> = {};
 
 const mockedProps = {
   datasource: mockDatasource['7__table'],
@@ -83,7 +88,8 @@ beforeEach(async () => {
   fetchMock.clearHistory().removeRoutes();
   cleanup();
   fetchMock.post(SAVE_ENDPOINT, SAVE_PAYLOAD);
-  fetchMock.put(SAVE_DATASOURCE_ENDPOINT, {});
+  putBody = {};
+  fetchMock.put(SAVE_DATASOURCE_ENDPOINT, () => putBody);
   fetchMock.get(GET_DATASOURCE_ENDPOINT, { result: {} });
   fetchMock.get(GET_DATABASE_ENDPOINT, { result: [] });
   renderAndWait();
@@ -842,4 +848,81 @@ test('preserves certification and drops null warning_markdown', () => {
       warning_markdown: null,
     } as any),
   ).toBe('{"certification":{"certified_by":"data-team","details":"verified"}}');
+});
+
+// Read from dispatched actions: `withToasts` replaces toast functions passed as props.
+const ZONE_WARNING =
+  'The time filter "Last week" targets datasets with different time zones, ' +
+  'so one time range would mean different intervals: America/New_York ' +
+  '(events, id 7); Asia/Kolkata (events_apac, id 9).';
+const WITHHELD_WARNING = '1 dataset(s) you cannot access';
+
+const toastTexts = (dispatch: jest.SpyInstance, toastType: ToastType) =>
+  dispatch.mock.calls
+    .map(([action]) => action as { type?: string; payload?: ToastMeta })
+    .filter(
+      action =>
+        action?.type === ADD_TOAST && action.payload?.toastType === toastType,
+    )
+    .map(action => action.payload?.text);
+
+/** Saves once with a chosen PUT body; returns the toasts that were dispatched. */
+async function saveWith(body: Record<string, unknown>) {
+  cleanup();
+  putBody = body;
+  const dispatch = jest.spyOn(store, 'dispatch');
+  const onDatasourceSave = jest.fn();
+  renderAndWait({
+    ...mockedProps,
+    onDatasourceSave,
+  } as unknown as typeof mockedProps);
+  await waitForSaveEnabled();
+
+  fireEvent.click(screen.getByTestId('datasource-modal-save'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+  // The save is two sequential round trips and reports only after the second.
+  await waitFor(() => expect(onDatasourceSave).toHaveBeenCalled());
+
+  return {
+    warnings: toastTexts(dispatch, ToastType.Warning),
+    successes: toastTexts(dispatch, ToastType.Success),
+    restore: () => dispatch.mockRestore(),
+  };
+}
+
+test('surfaces every advisory a successful dataset save carries', async () => {
+  const { warnings, restore } = await saveWith({
+    warnings: [ZONE_WARNING, WITHHELD_WARNING],
+  });
+
+  expect(warnings).toEqual([ZONE_WARNING, WITHHELD_WARNING]);
+  restore();
+});
+
+test('still reports the save as successful alongside the advisory', async () => {
+  const { warnings, successes, restore } = await saveWith({
+    warnings: [ZONE_WARNING],
+  });
+
+  expect(warnings).toEqual([ZONE_WARNING]);
+  expect(successes).toContain('The dataset has been saved');
+  restore();
+});
+
+test('says nothing extra when the save carries no advisory', async () => {
+  const { warnings, successes, restore } = await saveWith({});
+
+  expect(warnings).toEqual([]);
+  expect(successes).toContain('The dataset has been saved');
+  restore();
+});
+
+test('a malformed advisory is never the reason a save reports as broken', async () => {
+  const { warnings, successes, restore } = await saveWith({
+    warnings: [ZONE_WARNING, '', '   ', null, 42, { msg: 'nope' }],
+  });
+
+  expect(warnings).toEqual([ZONE_WARNING]);
+  expect(successes).toContain('The dataset has been saved');
+  restore();
 });
