@@ -27,28 +27,44 @@ import {
 } from '@superset-ui/core';
 import { useEffect, useMemo, useState } from 'react';
 import { ChartsState, RootState } from 'src/dashboard/types';
-import { NATIVE_FILTER_PREFIX } from '../FiltersConfigModal/utils';
+import {
+  NATIVE_FILTER_PREFIX,
+  CHART_CUSTOMIZATION_PREFIX,
+  LEGACY_GROUPBY_PREFIX,
+  isNativeFilter,
+} from '../FiltersConfigModal/utils';
+import { useFilterConfiguration } from '../state';
+import { isRequiredFirst } from './utils';
 
 export const useFilters = () => {
   const preselectedNativeFilters = useSelector<any, Filters>(
     state => state.dashboardState?.preselectNativeFilters,
   );
-  const nativeFilters = useSelector<RootState, Filters>(
-    state => state.nativeFilters.filters,
-  );
+  // Display-only localized filter names (SIP-161), keyed by filter id, from the
+  // dashboard API. Overlaid onto each filter's `localizedName` here -- the seam
+  // the filter bar and filter cards actually render from -- so labels can
+  // prefer it. The canonical `name` in json_metadata is untouched and stays
+  // what edits, saves and cross-filter identity keys operate on.
+  const localizedNativeFilterNames = useSelector<
+    RootState,
+    Record<string, string> | null | undefined
+  >(state => state.dashboardInfo?.localized_native_filter_names);
+  const filterConfiguration = useFilterConfiguration();
+
   return useMemo(
     () =>
-      Object.entries(nativeFilters).reduce(
-        (acc, [filterId, filter]: [string, Filter]) => ({
+      filterConfiguration.reduce((acc, filter: Filter) => {
+        const localizedName = localizedNativeFilterNames?.[filter.id];
+        return {
           ...acc,
-          [filterId]: {
+          [filter.id]: {
             ...filter,
-            preselect: preselectedNativeFilters?.[filterId],
+            preselect: preselectedNativeFilters?.[filter.id],
+            ...(localizedName ? { localizedName } : {}),
           },
-        }),
-        {} as Filters,
-      ),
-    [nativeFilters, preselectedNativeFilters],
+        };
+      }, {} as Filters),
+    [filterConfiguration, preselectedNativeFilters, localizedNativeFilterNames],
   );
 };
 
@@ -57,18 +73,44 @@ export const useNativeFiltersDataMask = () => {
     state => state.dataMask,
   );
 
-  return useMemo(
+  const filteredMask = useMemo(
     () =>
       Object.values(dataMask)
-        .filter((item: DataMaskWithId) =>
-          String(item.id).startsWith(NATIVE_FILTER_PREFIX),
-        )
+        .filter((item: DataMaskWithId) => isNativeFilter(String(item.id)))
         .reduce(
           (prev, next: DataMaskWithId) => ({ ...prev, [next.id]: next }),
           {},
         ) as DataMaskStateWithId,
     [dataMask],
   );
+
+  return filteredMask;
+};
+
+export const useAllAppliedDataMask = () => {
+  const dataMask = useSelector<RootState, DataMaskStateWithId>(
+    state => state.dataMask,
+  );
+
+  const allAppliedMask = useMemo(
+    () =>
+      Object.values(dataMask)
+        .filter((item: DataMaskWithId) => {
+          const id = String(item.id);
+          return (
+            id.startsWith(NATIVE_FILTER_PREFIX) ||
+            id.startsWith(CHART_CUSTOMIZATION_PREFIX) ||
+            id.startsWith(LEGACY_GROUPBY_PREFIX)
+          );
+        })
+        .reduce(
+          (prev, next: DataMaskWithId) => ({ ...prev, [next.id]: next }),
+          {},
+        ) as DataMaskStateWithId,
+    [dataMask],
+  );
+
+  return allAppliedMask;
 };
 
 export const useFilterUpdates = (
@@ -78,9 +120,11 @@ export const useFilterUpdates = (
   const filters = useFilters();
   const dataMaskApplied = useNativeFiltersDataMask();
   useEffect(() => {
-    // Remove deleted filters from local state
     Object.keys(dataMaskSelected).forEach(selectedId => {
-      if (!filters[selectedId]) {
+      const isChartCustomizationItem =
+        String(selectedId).startsWith(CHART_CUSTOMIZATION_PREFIX) ||
+        String(selectedId).startsWith(LEGACY_GROUPBY_PREFIX);
+      if (!isChartCustomizationItem && !filters[selectedId]) {
         setDataMaskSelected(draft => {
           delete draft[selectedId];
         });
@@ -89,11 +133,21 @@ export const useFilterUpdates = (
   }, [dataMaskApplied, dataMaskSelected, filters, setDataMaskSelected]);
 };
 
-// Load filters after charts loaded
+// Prefer loading charts first, but do not let slow charts block filters.
 export const useInitialization = () => {
   const [isInitialized, setIsInitialized] = useState<boolean>(false);
   const filters = useFilters();
   const charts = useSelector<RootState, ChartsState>(state => state.charts);
+
+  useEffect(() => {
+    if (isInitialized) {
+      return undefined;
+    }
+
+    // Start one deadline per mount without restarting it for chart updates.
+    const filterTimeout = setTimeout(() => setIsInitialized(true), 1000);
+    return () => clearTimeout(filterTimeout);
+  }, [isInitialized]);
 
   // We need to know how much charts now shown on dashboard to know how many of all charts should be loaded
   let numberOfLoadingCharts = 0;
@@ -107,23 +161,13 @@ export const useInitialization = () => {
       return;
     }
 
-    if (Object.values(filters).find(({ requiredFirst }) => requiredFirst)) {
+    if (
+      Object.values(filters).some(
+        filter => 'requiredFirst' in filter && isRequiredFirst(filter),
+      )
+    ) {
       setIsInitialized(true);
       return;
-    }
-
-    // For some dashboards may be there are no charts on first page,
-    // so we check up to 1 sec if there is at least on chart to load
-    let filterTimeout: NodeJS.Timeout;
-    if (numberOfLoadingCharts === 0) {
-      filterTimeout = setTimeout(() => {
-        setIsInitialized(true);
-      }, 1000);
-    }
-
-    // @ts-ignore
-    if (numberOfLoadingCharts > 0 && filterTimeout !== undefined) {
-      clearTimeout(filterTimeout);
     }
 
     const numberOfLoadedCharts = Object.values(charts).filter(
@@ -135,7 +179,7 @@ export const useInitialization = () => {
     ) {
       setIsInitialized(true);
     }
-  }, [charts, isInitialized, numberOfLoadingCharts]);
+  }, [charts, filters, isInitialized, numberOfLoadingCharts]);
 
   return isInitialized;
 };

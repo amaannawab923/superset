@@ -18,9 +18,7 @@
  */
 import { sections } from '../src';
 
-describe('@superset-ui/chart-controls', () => {
-  it('exports sections', () => {
-    expect(sections).toBeDefined();
-    expect(sections.datasourceAndVizType).toBeDefined();
-  });
+test('@superset-ui/chart-controls exports sections', () => {
+  expect(sections).toBeDefined();
+  expect(sections.datasourceAndVizType).toBeDefined();
 });

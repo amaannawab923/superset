@@ -16,8 +16,20 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { t } from '@superset-ui/core';
+import { t } from '@apache-superset/core/translation';
 import type { LabelType } from '@superset-ui/core/components';
+
+// SQL editor font size control (the value is persisted in localStorage)
+export const DEFAULT_EDITOR_FONT_SIZE = 12;
+export const EDITOR_FONT_SIZE_STEP = 2;
+export const MIN_EDITOR_FONT_SIZE = 8;
+export const MAX_EDITOR_FONT_SIZE = 32;
+
+export const clampEditorFontSize = (fontSize: number): number =>
+  Math.min(
+    MAX_EDITOR_FONT_SIZE,
+    Math.max(MIN_EDITOR_FONT_SIZE, Math.round(fontSize)),
+  );
 
 export const STATE_TYPE_MAP: Record<string, LabelType> = {
   offline: 'error',
@@ -66,8 +78,11 @@ export const TIME_OPTIONS = [
 ];
 
 // SqlEditor layout constants
-export const SQL_EDITOR_GUTTER_HEIGHT = 4;
+export const SQL_EDITOR_GUTTER_HEIGHT = 5;
 export const SQL_EDITOR_LEFTBAR_WIDTH = 400;
+export const SQL_EDITOR_LEFTBAR_COLLAPSED_WIDTH = 56;
+export const SQL_EDITOR_RIGHTBAR_WIDTH = 400;
+export const SQL_EDITOR_STATUSBAR_HEIGHT = 30;
 export const INITIAL_NORTH_PERCENT = 30;
 export const SET_QUERY_EDITOR_SQL_DEBOUNCE_MS = 2000;
 export const VALIDATION_DEBOUNCE_MS = 600;
@@ -83,6 +98,8 @@ export const LOCALSTORAGE_MAX_USAGE_KB = 5 * 1024; // 5M
 export const LOCALSTORAGE_MAX_QUERY_RESULTS_KB = 1 * 1024; // 1M
 export const LOCALSTORAGE_WARNING_THRESHOLD = 0.9;
 export const LOCALSTORAGE_WARNING_MESSAGE_THROTTLE_MS = 8000; // danger type toast duration
+
+export const PREVIEW_QUERY_LIMIT = 100;
 
 // autocomplete score weights
 export const SQL_KEYWORD_AUTOCOMPLETE_SCORE = 100;

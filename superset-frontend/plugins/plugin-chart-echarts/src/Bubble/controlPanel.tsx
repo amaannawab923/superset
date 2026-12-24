@@ -16,18 +16,20 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { t } from '@superset-ui/core';
+import { t } from '@apache-superset/core/translation';
 import {
   ControlPanelConfig,
   formatSelectOptions,
   sections,
   ControlPanelsContainerProps,
   sharedControls,
+  sortBySelectedMetrics,
 } from '@superset-ui/chart-controls';
 
 import { DEFAULT_FORM_DATA } from './constants';
 import {
   legendSection,
+  highlightSection,
   truncateXAxis,
   xAxisBounds,
   xAxisLabelRotation,
@@ -49,7 +51,12 @@ const config: ControlPanelConfig = {
         ['y'],
         ['adhoc_filters'],
         ['size'],
-        ['orderby'],
+        [
+          {
+            name: 'orderby',
+            override: sortBySelectedMetrics(['x', 'y', 'size']),
+          },
+        ],
         [
           {
             name: 'order_desc',
@@ -116,6 +123,7 @@ const config: ControlPanelConfig = {
             },
           },
         ],
+        ...highlightSection,
       ],
     },
     {
@@ -144,7 +152,7 @@ const config: ControlPanelConfig = {
               clearable: true,
               label: t('X axis title margin'),
               renderTrigger: true,
-              default: sections.TITLE_MARGIN_OPTIONS[1],
+              default: sections.TITLE_MARGIN_OPTIONS[3],
               choices: formatSelectOptions(sections.TITLE_MARGIN_OPTIONS),
             },
           },
@@ -216,7 +224,7 @@ const config: ControlPanelConfig = {
               clearable: true,
               label: t('Y axis title margin'),
               renderTrigger: true,
-              default: sections.TITLE_MARGIN_OPTIONS[1],
+              default: sections.TITLE_MARGIN_OPTIONS[4],
               choices: formatSelectOptions(sections.TITLE_MARGIN_OPTIONS),
             },
           },

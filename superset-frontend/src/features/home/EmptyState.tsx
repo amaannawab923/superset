@@ -21,9 +21,10 @@ import {
   EmptyState as EmptyStateComponent,
 } from '@superset-ui/core/components';
 import { TableTab } from 'src/views/CRUD/types';
-import { t } from '@superset-ui/core';
-import { styled } from '@apache-superset/core/ui';
+import { t } from '@apache-superset/core/translation';
+import { styled } from '@apache-superset/core/theme';
 import { navigateTo } from 'src/utils/navigationUtils';
+import { useIsMobile } from 'src/hooks/useIsMobile';
 import { WelcomeTable } from './types';
 
 const EmptyContainer = styled.div`
@@ -41,10 +42,25 @@ const ICONS = {
   [WelcomeTable.SavedQueries]: 'empty.svg',
 } as const;
 
+const LABELS = {
+  create: {
+    [WelcomeTable.Charts]: t('Chart'),
+    [WelcomeTable.Dashboards]: t('Dashboard'),
+    [WelcomeTable.SavedQueries]: t('SQL query'),
+  },
+  viewAll: {
+    [WelcomeTable.Charts]: t('charts'),
+    [WelcomeTable.Dashboards]: t('dashboards'),
+    [WelcomeTable.SavedQueries]: t('SQL Lab queries'),
+  },
+} as const;
+
 const REDIRECTS = {
   create: {
     [WelcomeTable.Charts]: '/chart/add',
-    [WelcomeTable.Dashboards]: '/dashboard/new',
+    [WelcomeTable.Dashboards]: '/dashboard/new/',
+    // navigateTo() applies the application root internally; keep this
+    // relative so the prefix isn't added twice.
     [WelcomeTable.SavedQueries]: '/sqllab?new=true',
   },
   viewAll: {
@@ -58,23 +74,36 @@ export interface EmptyStateProps {
   tableName: WelcomeTable;
   tab?: string;
   otherTabTitle?: string;
+  /** Whether the user may open SQL Lab; without it the saved queries
+   * empty state has no "SQL query" action to offer. */
+  canSqlLab?: boolean;
 }
 
-export default function EmptyState({ tableName, tab }: EmptyStateProps) {
+export default function EmptyState({
+  tableName,
+  tab,
+  canSqlLab = true,
+}: EmptyStateProps) {
+  const isMobile = useIsMobile();
   const getActionButton = () => {
     if (tableName === WelcomeTable.Recents) {
       return null;
     }
 
     const isFavorite = tab === TableTab.Favorite;
-    const buttonText =
-      tableName === WelcomeTable.SavedQueries
-        ? isFavorite
-          ? t('SQL Lab queries')
-          : t('SQL query')
-        : isFavorite
-          ? t(tableName.toLowerCase())
-          : tableName.slice(0, -1);
+
+    if (!isFavorite && tableName === WelcomeTable.SavedQueries && !canSqlLab) {
+      return null;
+    }
+
+    // Creation flows aren't part of the mobile consumption experience;
+    // only offer the "See all ..." navigation there
+    if (isMobile && !isFavorite) {
+      return null;
+    }
+    const buttonText = isFavorite
+      ? LABELS.viewAll[tableName]
+      : LABELS.create[tableName];
 
     const url = isFavorite
       ? REDIRECTS.viewAll[tableName]
@@ -101,7 +130,7 @@ export default function EmptyState({ tableName, tab }: EmptyStateProps) {
     <EmptyContainer>
       <EmptyStateComponent
         image={image}
-        size="large"
+        size={isMobile ? 'small' : 'large'}
         description={t('Nothing here yet')}
       >
         {getActionButton()}

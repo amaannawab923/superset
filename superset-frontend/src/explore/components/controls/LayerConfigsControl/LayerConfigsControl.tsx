@@ -17,13 +17,13 @@
  * under the License.
  */
 import { ControlHeader } from '@superset-ui/chart-controls';
-import { t } from '@superset-ui/core';
-import { css, styled } from '@apache-superset/core/ui';
+import { t } from '@apache-superset/core/translation';
+import { css, styled } from '@apache-superset/core/theme';
 import { Popover } from '@superset-ui/core/components';
 import { FC, useState } from 'react';
 import { EditItem, LayerConf, LayerConfigsControlProps } from './types';
-import LayerConfigsPopoverContent from './LayerConfigsPopoverContent';
-import FlatLayerTree from './FlatLayerTree';
+import { LayerConfigsPopoverContent } from './LayerConfigsPopoverContent';
+import { FlatLayerTree } from './FlatLayerTree';
 
 export const StyledFlatLayerTree = styled(FlatLayerTree)`
   ${({ theme }) => css`

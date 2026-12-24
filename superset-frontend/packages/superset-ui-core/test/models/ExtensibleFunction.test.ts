@@ -21,69 +21,67 @@
 
 import { ExtensibleFunction } from '@superset-ui/core';
 
-describe('ExtensibleFunction', () => {
-  interface Func1 {
-    (): number;
+interface Func1 {
+  (): number;
+}
+
+class Func1 extends ExtensibleFunction {
+  constructor(x: unknown) {
+    super(() => x); // closure
+  }
+}
+
+interface Func2 {
+  (): number;
+}
+
+class Func2 extends ExtensibleFunction {
+  x: unknown;
+
+  constructor(x: unknown) {
+    super(() => this.x); // arrow function, refer to its own field
+    this.x = x;
   }
 
-  class Func1 extends ExtensibleFunction {
-    constructor(x: unknown) {
-      super(() => x); // closure
-    }
+  // eslint-disable-next-line class-methods-use-this
+  hi() {
+    return 'hi';
   }
+}
 
-  interface Func2 {
-    (): number;
+class Func3 extends ExtensibleFunction {
+  x: unknown;
+
+  constructor(x: unknown) {
+    // @ts-expect-error
+    super(function customName() {
+      // @ts-expect-error
+      return customName.x;
+    }); // named function
+    this.x = x;
   }
+}
 
-  class Func2 extends ExtensibleFunction {
-    x: unknown;
+test('ExtensibleFunction its subclass is an instance of Function', () => {
+  expect(Func1).toBeInstanceOf(Function);
+  expect(Func2).toBeInstanceOf(Function);
+  expect(Func3).toBeInstanceOf(Function);
+});
 
-    constructor(x: unknown) {
-      super(() => this.x); // arrow function, refer to its own field
-      this.x = x;
-    }
+const func1 = new Func1(100);
+const func2 = new Func2(100);
+const func3 = new Func3(100);
 
-    // eslint-disable-next-line class-methods-use-this
-    hi() {
-      return 'hi';
-    }
-  }
+test('ExtensibleFunction an instance of its subclass is executable like regular function', () => {
+  expect(func1()).toEqual(100);
+  expect(func2()).toEqual(100);
+});
 
-  class Func3 extends ExtensibleFunction {
-    x: unknown;
+test('ExtensibleFunction its subclass behaves like regular class with its own fields and functions', () => {
+  expect(func2.x).toEqual(100);
+  expect(func2.hi()).toEqual('hi');
+});
 
-    constructor(x: unknown) {
-      // @ts-ignore
-      super(function customName() {
-        // @ts-ignore
-        return customName.x;
-      }); // named function
-      this.x = x;
-    }
-  }
-
-  it('its subclass is an instance of Function', () => {
-    expect(Func1).toBeInstanceOf(Function);
-    expect(Func2).toBeInstanceOf(Function);
-    expect(Func3).toBeInstanceOf(Function);
-  });
-
-  const func1 = new Func1(100);
-  const func2 = new Func2(100);
-  const func3 = new Func3(100);
-
-  it('an instance of its subclass is executable like regular function', () => {
-    expect(func1()).toEqual(100);
-    expect(func2()).toEqual(100);
-  });
-
-  it('its subclass behaves like regular class with its own fields and functions', () => {
-    expect(func2.x).toEqual(100);
-    expect(func2.hi()).toEqual('hi');
-  });
-
-  it('its subclass can set name by passing named function to its constructor', () => {
-    expect(func3.name).toEqual('customName');
-  });
+test('ExtensibleFunction its subclass can set name by passing named function to its constructor', () => {
+  expect(func3.name).toEqual('customName');
 });

@@ -19,8 +19,10 @@
 
 import { useCallback, useState } from 'react';
 import { useDispatch } from 'react-redux';
+import type { AppDispatch } from 'src/views/store';
 import { setFilterConfiguration } from 'src/dashboard/actions/nativeFilters';
-import { SaveFilterChangesType } from 'src/dashboard/components/nativeFilters/FiltersConfigModal/types';
+import { saveChartCustomization } from 'src/dashboard/actions/chartCustomizationActions';
+import { SaveChangesType } from 'src/dashboard/components/nativeFilters/FiltersConfigModal/types';
 import FiltersConfigModal from 'src/dashboard/components/nativeFilters/FiltersConfigModal/FiltersConfigModal';
 
 interface UseFilterConfigModalProps {
@@ -33,7 +35,7 @@ interface UseFilterConfigModalReturn {
   isFilterConfigModalOpen: boolean;
   openFilterConfigModal: () => void;
   closeFilterConfigModal: () => void;
-  handleFilterSave: (filterChanges: SaveFilterChangesType) => Promise<void>;
+  handleSave: (changes: SaveChangesType) => Promise<void>;
   FilterConfigModalComponent: JSX.Element | null;
 }
 
@@ -42,7 +44,7 @@ export const useFilterConfigModal = ({
   dashboardId,
   initialFilterId,
 }: UseFilterConfigModalProps): UseFilterConfigModalReturn => {
-  const dispatch = useDispatch();
+  const dispatch = useDispatch<AppDispatch>();
   const [isFilterConfigModalOpen, setIsFilterConfigModalOpen] = useState(false);
 
   const openFilterConfigModal = useCallback(() => {
@@ -53,10 +55,29 @@ export const useFilterConfigModal = ({
     setIsFilterConfigModalOpen(false);
   }, []);
 
-  const handleFilterSave = useCallback(
-    async (filterChanges: SaveFilterChangesType) => {
-      dispatch(await setFilterConfiguration(filterChanges));
+  const handleSave = useCallback(
+    async (changes: SaveChangesType) => {
+      if (changes.filterChanges) {
+        // Both saves rewrite the same dashboard json_metadata, each from the
+        // copy it read when its request started, so they have to run one
+        // after the other: overlapping them drops one of the two changes.
+        await dispatch(setFilterConfiguration(changes.filterChanges));
+      }
+      if (changes.customizationChanges) {
+        // Await so the delete commits before the modal closes, otherwise a
+        // quick "Apply filters" can re-persist the still-present control.
+        await dispatch(
+          saveChartCustomization(
+            changes.customizationChanges.modified,
+            changes.customizationChanges.deleted,
+            changes.customizationChanges.reordered,
+            true,
+          ),
+        );
+      }
       closeFilterConfigModal();
+      // A failure propagates to the caller, which keeps the modal open and
+      // the unsaved items on screen. Both actions report the error themselves.
     },
     [dispatch, closeFilterConfigModal],
   );
@@ -64,7 +85,7 @@ export const useFilterConfigModal = ({
   const FilterConfigModalComponent = isFilterConfigModalOpen ? (
     <FiltersConfigModal
       isOpen={isFilterConfigModalOpen}
-      onSave={handleFilterSave}
+      onSave={handleSave}
       onCancel={closeFilterConfigModal}
       key={`filters-for-${dashboardId}`}
       createNewOnOpen={createNewOnOpen}
@@ -76,7 +97,7 @@ export const useFilterConfigModal = ({
     isFilterConfigModalOpen,
     openFilterConfigModal,
     closeFilterConfigModal,
-    handleFilterSave,
+    handleSave,
     FilterConfigModalComponent,
   };
 };

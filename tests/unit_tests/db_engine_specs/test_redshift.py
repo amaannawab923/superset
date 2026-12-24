@@ -17,9 +17,13 @@
 
 from datetime import datetime
 from typing import Optional
+from unittest import mock
 
 import pytest
+import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 
+from superset.db_engine_specs.redshift import RedshiftEngineSpec
 from tests.unit_tests.db_engine_specs.utils import assert_convert_dttm
 from tests.unit_tests.fixtures.common import dttm  # noqa: F401
 
@@ -49,3 +53,155 @@ def test_convert_dttm(
     )
 
     assert_convert_dttm(spec, target_type, expected_result, dttm)
+
+
+@pytest.mark.parametrize(
+    "table_name,schema_name,expected_table,expected_schema",
+    [
+        ("BPO_mytest_2", "MySchema", "bpo_mytest_2", "myschema"),
+        ("MY_TABLE", None, "my_table", None),
+        ("already_lower", "lower_schema", "already_lower", "lower_schema"),
+    ],
+)
+def test_normalize_table_name_for_upload(
+    table_name: str,
+    schema_name: Optional[str],
+    expected_table: str,
+    expected_schema: Optional[str],
+) -> None:
+    """
+    Test that table and schema names are normalized to lowercase for Redshift.
+
+    Redshift folds unquoted identifiers to lowercase, so we need to normalize
+    table names to ensure consistent behavior when checking table existence
+    and performing replace operations.
+    """
+    normalized_table, normalized_schema = (
+        RedshiftEngineSpec.normalize_table_name_for_upload(table_name, schema_name)
+    )
+
+    assert normalized_table == expected_table
+    assert normalized_schema == expected_schema
+
+
+def test_extended_aggregation_func_inherited_from_postgres() -> None:
+    """
+    Redshift is a Postgres fork and inherits STDDEV_SAMP/VAR_SAMP from
+    `PostgresBaseEngineSpec` -- its documented SQL function reference matches
+    Postgres for these functions, though this has not been separately
+    verified against a live Redshift instance (see the SIP doc for caveats).
+
+    MEDIAN is overridden rather than inherited (see
+    `RedshiftEngineSpec._extended_aggregations`): unlike Postgres, Redshift
+    documents a native `MEDIAN(x)` function, so Redshift emits that directly
+    instead of Postgres's `percentile_cont(0.5) WITHIN GROUP (ORDER BY col)`
+    spelling -- which also sidesteps Redshift's documented restriction
+    against more than one sort-based aggregate with a different ORDER BY in
+    the same query, e.g. `MEDIAN(sales)` alongside `MEDIAN(margin)`.
+    """
+    from sqlalchemy import column
+
+    col = column("sales")
+
+    median_func = RedshiftEngineSpec.get_extended_aggregation_func("MEDIAN")
+    assert median_func is not None
+    assert (
+        str(median_func(col).compile(compile_kwargs={"literal_binds": True}))
+        == "median(sales)"
+    )
+
+    for aggregate in ("STDDEV_SAMP", "VAR_SAMP"):
+        assert RedshiftEngineSpec.get_extended_aggregation_func(aggregate) is not None
+
+
+def test_normalize_custom_sql_metric_date_trunc_unit() -> None:
+    expression: str = "DATE_TRUNC('QUARTER', created_at)"
+
+    assert RedshiftEngineSpec.normalize_custom_sql_metric(expression) == (
+        "DATE_TRUNC('quarter', created_at)"
+    )
+
+
+def test_date_trunc_metric_matches_quarter_grouping_in_complete_query() -> None:
+    metric: sa.ColumnElement = sa.literal_column(
+        RedshiftEngineSpec.normalize_custom_sql_metric(
+            "CASE WHEN DATE_TRUNC('QUARTER', created_at) = '2024-01-01' "
+            "THEN COUNT(*) END"
+        )
+    ).label("quarter_metric")
+    quarter: sa.ColumnElement = RedshiftEngineSpec.get_timestamp_expr(
+        col=sa.column("created_at"),
+        pdf=None,
+        time_grain="P3M",
+    )
+    query: sa.Select = (
+        sa.select(quarter, metric).select_from(sa.table("orders")).group_by(quarter)
+    )
+
+    sql: str = str(query.compile(dialect=postgresql.dialect()))
+
+    assert "DATE_TRUNC('QUARTER'" not in sql
+    assert sql.count("DATE_TRUNC('quarter'") >= 2
+
+
+# Top row of the EXPLAIN example in
+# https://docs.aws.amazon.com/redshift/latest/dg/r_EXPLAIN.html
+REDSHIFT_EXPLAIN_TOP_ROW = (
+    "XN Hash Join DS_DIST_OUTER  (cost=2.52..58653620.93 rows=8712 width=43)"
+)
+
+
+def test_estimate_statement_cost() -> None:
+    cursor = mock.MagicMock()
+    cursor.fetchone.return_value = (REDSHIFT_EXPLAIN_TOP_ROW,)
+
+    result = RedshiftEngineSpec.estimate_statement_cost(
+        mock.MagicMock(), "SELECT * FROM event JOIN venue USING (venueid)", cursor
+    )
+
+    cursor.execute.assert_called_once_with(
+        "EXPLAIN SELECT * FROM event JOIN venue USING (venueid)"
+    )
+    assert result == {
+        "startup_cost_units": 2.52,
+        "cost_units": 58653620.93,
+        "rows_output": 8712,
+    }
+
+
+@pytest.mark.parametrize("row", [None, ("QUERY PLAN",)])
+def test_estimate_statement_cost_unparseable(row: Optional[tuple[str]]) -> None:
+    cursor = mock.MagicMock()
+    cursor.fetchone.return_value = row
+
+    assert RedshiftEngineSpec.estimate_statement_cost(
+        mock.MagicMock(), "SELECT 1", cursor
+    ) == {"startup_cost_units": None, "cost_units": None, "rows_output": None}
+
+
+def test_query_cost_formatter() -> None:
+    assert RedshiftEngineSpec.query_cost_formatter(
+        [
+            {
+                "startup_cost_units": 2.52,
+                "cost_units": 58653620.93,
+                "rows_output": 8712,
+            },
+            {"startup_cost_units": None, "cost_units": None, "rows_output": None},
+        ]
+    ) == [
+        {
+            "Start-up cost": "2.52",
+            "Total cost": "58,653,620.93",
+            "Estimated output rows": "8,712",
+        },
+        {
+            "Start-up cost": "",
+            "Total cost": "",
+            "Estimated output rows": "",
+        },
+    ]
+
+
+def test_get_allow_cost_estimate() -> None:
+    assert RedshiftEngineSpec.get_allow_cost_estimate({}) is True

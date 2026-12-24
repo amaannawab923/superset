@@ -20,9 +20,10 @@ from datetime import datetime
 from unittest.mock import patch
 from urllib import parse
 
-import prison
 import pytest
+import rison
 from freezegun import freeze_time
+from markupsafe import Markup
 from sqlalchemy import and_
 from sqlalchemy.sql import func
 
@@ -39,8 +40,16 @@ from superset.tags.models import (
     user_favorite_tag_table,
 )
 from superset.utils import json
-from tests.integration_tests.base_tests import SupersetTestCase
-from tests.integration_tests.constants import ADMIN_USERNAME, ALPHA_USERNAME
+from tests.integration_tests.base_tests import (
+    capture_statements,
+    subjects_from_users,
+    SupersetTestCase,
+)
+from tests.integration_tests.constants import (
+    ADMIN_USERNAME,
+    ALPHA_USERNAME,
+    GAMMA_USERNAME,
+)
 from tests.integration_tests.fixtures.birth_names_dashboard import (
     load_birth_names_dashboard_with_slices,  # noqa: F401
     load_birth_names_data,  # noqa: F401
@@ -119,15 +128,19 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
                 db.session.delete(tag)
                 db.session.commit()
 
-    def test_get_tag(self):
+    def test_get_tag(self) -> None:
         """
         Query API: Test get query
         """
-        with freeze_time(datetime.now()):
-            tag = self.insert_tag(
+        with freeze_time("2024-01-01 12:00:00"):
+            tag: Tag = Tag(
                 name="test get tag",
-                tag_type="custom",
+                type=TagType.custom,
             )
+            # Defaults capture real datetime.now at import, beyond freezegun's patch.
+            tag.created_on = tag.changed_on = datetime.now()
+            db.session.add(tag)
+            db.session.commit()
             self.login(ADMIN_USERNAME)
             uri = f"api/v1/tag/{tag.id}"
             rv = self.client.get(uri)
@@ -147,6 +160,46 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         db.session.delete(tag)
         db.session.commit()
 
+    def test_get_tag_user_fields(self):
+        """
+        Query API: Test get tag only returns first_name and last_name for
+        created_by and changed_by fields
+        """
+        self.login(ADMIN_USERNAME)
+        # Create tag via API to ensure created_by is set
+        uri = "api/v1/tag/"
+        rv = self.client.post(
+            uri,
+            json={"name": "test_user_fields_tag", "objects_to_tag": []},
+        )
+        assert rv.status_code == 201
+
+        # Get the created tag
+        tag = db.session.query(Tag).filter(Tag.name == "test_user_fields_tag").first()
+        assert tag is not None
+
+        # Fetch the tag via GET API
+        uri = f"api/v1/tag/{tag.id}"
+        rv = self.client.get(uri)
+        assert rv.status_code == 200
+
+        data = json.loads(rv.data.decode("utf-8"))
+        result = data["result"]
+
+        # Verify created_by only contains first_name and last_name
+        assert result["created_by"] is not None
+        assert set(result["created_by"].keys()) == {"first_name", "last_name"}
+        assert result["created_by"]["first_name"] is not None
+        assert result["created_by"]["last_name"] is not None
+
+        # Verify changed_by only contains first_name and last_name (or is None)
+        if result["changed_by"] is not None:
+            assert set(result["changed_by"].keys()) == {"first_name", "last_name"}
+
+        # Cleanup
+        db.session.delete(tag)
+        db.session.commit()
+
     def test_get_tag_not_found(self):
         """
         Query API: Test get query not found
@@ -160,6 +213,27 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         # cleanup
         db.session.delete(tag)
         db.session.commit()
+
+    @pytest.mark.usefixtures("create_tags")
+    def test_get_list_tag_statement_count_is_per_page(self):
+        """
+        Tag API: Test get list does not run a statement per row
+        """
+        self.login(ADMIN_USERNAME)
+
+        def get_list(page_size: int):
+            query = {"page_size": page_size}
+            return self.client.get(f"api/v1/tag/?q={rison.dumps(query)}")
+
+        get_list(1)
+        counts = {}
+        for page_size in (1, TAGS_FIXTURE_COUNT):
+            with capture_statements() as statements:
+                rv = get_list(page_size)
+            assert rv.status_code == 200
+            assert len(json.loads(rv.data.decode("utf-8"))["result"]) == page_size
+            counts[page_size] = len(statements)
+        assert counts[1] == counts[TAGS_FIXTURE_COUNT]
 
     @pytest.mark.usefixtures("create_tags")
     def test_get_list_tag(self):
@@ -183,7 +257,7 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         tags = [
             {"name": "Test custom Tag", "type": "custom"},
             {"name": "type:dashboard", "type": "type"},
-            {"name": "owner:1", "type": "owner"},
+            {"name": "editor:1", "type": "editor"},
             {"name": "Another Tag", "type": "custom"},
             {"name": "favorited_by:1", "type": "favorited_by"},
         ]
@@ -205,7 +279,7 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
                 }
             ],
         }
-        uri = f"api/v1/tag/?{parse.urlencode({'q': prison.dumps(query)})}"
+        uri = f"api/v1/tag/?{parse.urlencode({'q': rison.dumps(query)})}"
         rv = self.client.get(uri)
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
@@ -213,13 +287,12 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
 
         # Only system tags
         query["filters"][0]["value"] = False
-        uri = f"api/v1/tag/?{parse.urlencode({'q': prison.dumps(query)})}"
+        uri = f"api/v1/tag/?{parse.urlencode({'q': rison.dumps(query)})}"
         rv = self.client.get(uri)
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
         assert data["count"] == 3
 
-    # test add tagged objects
     @pytest.mark.usefixtures("load_world_bank_dashboard_with_slices")
     @pytest.mark.usefixtures("load_birth_names_dashboard_with_slices")
     def test_add_tagged_objects(self):
@@ -249,7 +322,6 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         # check that tags were created in database
         tags = db.session.query(Tag).filter(Tag.name.in_(example_tag_names))
         assert tags.count() == 2
-        # check that tagged objects were created
         tag_ids = [tags[0].id, tags[1].id]
         tagged_objects = db.session.query(TaggedObject).filter(
             TaggedObject.tag_id.in_(tag_ids),
@@ -265,13 +337,20 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
             db.session.delete(tag)
             db.session.commit()
 
-    # test delete tagged object
     @pytest.mark.usefixtures("load_world_bank_dashboard_with_slices")
     @pytest.mark.usefixtures("load_birth_names_dashboard_with_slices")
     @pytest.mark.usefixtures("create_tags")
     def test_delete_tagged_objects(self):
         self.login(ADMIN_USERNAME)
-        dashboard_id = 1
+        # Use a dashboard that exists: removing a tag from an object that cannot
+        # be found (missing or archived) is refused, since there is nothing to
+        # authorize against.
+        dashboard_id: int = (
+            db.session.query(Dashboard)
+            .filter(Dashboard.dashboard_title == "World Bank's Data")
+            .one()
+            .id
+        )
         dashboard_type = ObjectType.dashboard
         tag_names = ["example_tag_1", "example_tag_2"]
         tags = db.session.query(Tag).filter(Tag.name.in_(tag_names))
@@ -330,7 +409,6 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         # clean up tagged object
         db.session.delete(other_tagged_object)
 
-    # test get objects
     @pytest.mark.usefixtures("load_world_bank_dashboard_with_slices")
     @pytest.mark.usefixtures("load_birth_names_dashboard_with_slices")
     @pytest.mark.usefixtures("create_tags")
@@ -362,10 +440,11 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         fetched_objects = rv.json["result"]
         assert len(fetched_objects) == 1
         assert fetched_objects[0]["id"] == dashboard_id
+        assert "viewers" in fetched_objects[0]
+        assert fetched_objects[0]["published"] == dashboard.published
         # clean up tagged object
         tagged_objects.delete()
 
-    # test get all objects
     @pytest.mark.usefixtures("load_world_bank_dashboard_with_slices")
     @pytest.mark.usefixtures("load_birth_names_dashboard_with_slices")
     @pytest.mark.usefixtures("create_tags")
@@ -397,7 +476,6 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         # successful request
         assert rv.status_code == 200
         fetched_objects = rv.json["result"]
-        # check that the dashboard object was fetched
         assert dashboard_id in [obj["id"] for obj in fetched_objects]
         # clean up tagged object
         tagged_objects.delete()
@@ -409,14 +487,18 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         """
         owner = self.get_user(ADMIN_USERNAME)
 
-        # Create a tag
         tag = self.insert_tag(
             name="test_tagged_objects_visibility",
             tag_type="custom",
         )
 
-        # Create a chart
-        chart_first_dataset = self.insert_chart("first_chart", [owner.id], 1)
+        first_dataset, second_dataset = (
+            db.session.query(SqlaTable).order_by(SqlaTable.id).limit(2).all()
+        )
+
+        chart_first_dataset = self.insert_chart(
+            "first_chart", [owner.id], first_dataset.id
+        )
         first_tag_relation = self.insert_tagged_object(
             tag_id=tag.id,
             object_id=chart_first_dataset.id,
@@ -424,7 +506,9 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         )
 
         # Create another chart and add it to a dashboard
-        chart_second_dataset = self.insert_chart("second_chart", [owner.id], 2)
+        chart_second_dataset = self.insert_chart(
+            "second_chart", [owner.id], second_dataset.id
+        )
         second_tag_relation = self.insert_tagged_object(
             tag_id=tag.id,
             object_id=chart_second_dataset.id,
@@ -456,8 +540,7 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         assert rv.status_code == 200
         assert rv.json["result"] == []
 
-        # grant access to dataset ID 1
-        first_dataset = db.session.query(SqlaTable).filter(SqlaTable.id == 1).first()
+        # grant access to the first dataset
         self.grant_role_access_to_table(first_dataset, "testing_new_role")
 
         rv = self.client.get(uri)
@@ -466,8 +549,7 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         assert len(result) == 1
         assert result[0]["id"] == chart_first_dataset.id
 
-        # grant access to dataset ID 2
-        second_dataset = db.session.query(SqlaTable).filter(SqlaTable.id == 2).first()
+        # grant access to the second dataset
         self.grant_role_access_to_table(second_dataset, "testing_new_role")
 
         rv = self.client.get(uri)
@@ -492,7 +574,6 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         db.session.delete(user)
         db.session.commit()
 
-    # test delete tags
     @pytest.mark.usefixtures("create_tags")
     def test_delete_tags(self):
         self.login(ADMIN_USERNAME)
@@ -500,8 +581,7 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         example_tag_names = ["example_tag_1", "example_tag_2", "example_tag_3"]
         tags = db.session.query(Tag).filter(Tag.name.in_(example_tag_names))
         assert tags.count() == 3
-        # delete the first tag
-        uri = f"api/v1/tag/?q={prison.dumps(example_tag_names[:1])}"
+        uri = f"api/v1/tag/?q={rison.dumps(example_tag_names[:1])}"
         rv = self.client.delete(uri, follow_redirects=True)
         # successful request
         assert rv.status_code == 200
@@ -510,14 +590,56 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         assert tag is None
         tags = db.session.query(Tag).filter(Tag.name.in_(example_tag_names))
         assert tags.count() == 2
-        # delete multiple tags
-        uri = f"api/v1/tag/?q={prison.dumps(example_tag_names[1:])}"
+        uri = f"api/v1/tag/?q={rison.dumps(example_tag_names[1:])}"
         rv = self.client.delete(uri, follow_redirects=True)
         # successful request
         assert rv.status_code == 200
         # check that tags are all gone
         tags = db.session.query(Tag).filter(Tag.name.in_(example_tag_names))
         assert tags.count() == 0
+
+    @pytest.mark.usefixtures("create_tags")
+    def test_delete_tag_by_pk(self):
+        """
+        Tag API: the single-object ``DELETE /api/v1/tag/<pk>`` route must
+        share the same ownership/system-tag validation as bulk_delete
+        (DeleteTagsCommand), not the FAB-generated model delete.
+        """
+        tag = db.session.query(Tag).filter(Tag.name == "example_tag_1").one()
+        system_tag = Tag(name="system:pk_delete_example", type=TagType.type)
+        db.session.add(system_tag)
+        db.session.commit()
+
+        try:
+            # a non-admin, non-creator user may not delete via the pk route
+            self.login(GAMMA_USERNAME)
+            rv = self.client.delete(f"api/v1/tag/{tag.id}", follow_redirects=True)
+            assert rv.status_code == 422
+            assert db.session.query(Tag).filter(Tag.id == tag.id).count() == 1
+
+            # system-generated tags are refused outright, even for an admin
+            self.logout()
+            self.login(ADMIN_USERNAME)
+            rv = self.client.delete(
+                f"api/v1/tag/{system_tag.id}", follow_redirects=True
+            )
+            assert rv.status_code == 422
+            assert db.session.query(Tag).filter(Tag.id == system_tag.id).count() == 1
+
+            # an admin may delete a custom tag via the pk route
+            rv = self.client.delete(f"api/v1/tag/{tag.id}", follow_redirects=True)
+            assert rv.status_code == 200
+            assert db.session.query(Tag).filter(Tag.id == tag.id).count() == 0
+        finally:
+            db.session.query(Tag).filter(Tag.id == system_tag.id).delete()
+            db.session.commit()
+
+    def test_delete_tag_by_pk_not_found(self):
+        self.login(ADMIN_USERNAME)
+        existing_ids = [tag_id for (tag_id,) in db.session.query(Tag.id).all()]
+        non_existent_id = max(existing_ids, default=0) + 1
+        rv = self.client.delete(f"api/v1/tag/{non_existent_id}", follow_redirects=True)
+        assert rv.status_code == 404
 
     @pytest.mark.usefixtures("create_tags")
     def test_delete_favorite_tag(self):
@@ -561,9 +683,55 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         assert association_row is None
 
     @pytest.mark.usefixtures("create_tags")
+    def test_get_list_tag_filtered_by_favorite(self):
+        """
+        Tag API: Test get list filtered by the ``tag_is_favorite`` filter
+        returns only the tags the current user has (or has not) favorited.
+        """
+        self.login(ADMIN_USERNAME)
+        # favorite a single tag for the current (admin) user
+        favorited_tag = db.session.query(Tag).first()
+        rv = self.client.post(
+            f"api/v1/tag/{favorited_tag.id}/favorites/", follow_redirects=True
+        )
+        assert rv.status_code == 200
+
+        # value=True returns only the favorited tag
+        query = {
+            "filters": [{"col": "id", "opr": "tag_is_favorite", "value": True}],
+        }
+        uri = f"api/v1/tag/?{parse.urlencode({'q': rison.dumps(query)})}"
+        rv = self.client.get(uri)
+        assert rv.status_code == 200
+        data = json.loads(rv.data.decode("utf-8"))
+        assert data["count"] == 1
+        assert data["result"][0]["id"] == favorited_tag.id
+
+        # value=False returns every other tag
+        query["filters"][0]["value"] = False
+        uri = f"api/v1/tag/?{parse.urlencode({'q': rison.dumps(query)})}"
+        rv = self.client.get(uri)
+        assert rv.status_code == 200
+        data = json.loads(rv.data.decode("utf-8"))
+        assert data["count"] == TAGS_FIXTURE_COUNT - 1
+        assert favorited_tag.id not in {tag["id"] for tag in data["result"]}
+
+        # cleanup the favorite association
+        rv = self.client.delete(
+            f"api/v1/tag/{favorited_tag.id}/favorites/", follow_redirects=True
+        )
+        assert rv.status_code == 200
+
+    @pytest.mark.usefixtures("create_tags")
     def test_add_tag_not_found(self):
         self.login(ADMIN_USERNAME)
-        uri = "api/v1/tag/123/favorites/"  # noqa: F541
+
+        # Pick an id that is genuinely free: the tagging system mints implicit
+        # tags as assets are saved, so no fixed id stays unused.
+        existing_ids = [tag_id for (tag_id,) in db.session.query(Tag.id).all()]
+        non_existent_id = max(existing_ids, default=0) + 1
+
+        uri = f"api/v1/tag/{non_existent_id}/favorites/"
         rv = self.client.post(uri, follow_redirects=True)
 
         assert rv.status_code == 404
@@ -646,6 +814,13 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
 
         assert rv.status_code == 400
 
+    def test_post_tag_missing_name_400(self):
+        self.login(ADMIN_USERNAME)
+        uri = "api/v1/tag/"  # noqa: F541
+        rv = self.client.post(uri, json={"description": "no name"})
+
+        assert rv.status_code == 400
+
     @pytest.mark.usefixtures("load_world_bank_dashboard_with_slices")
     @pytest.mark.usefixtures("create_tags")
     def test_put_tag(self):
@@ -676,6 +851,300 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
         rv = self.client.put(uri, json={"foo": "bar"})
 
         assert rv.status_code == 400
+
+    @pytest.mark.usefixtures("create_tags")
+    def test_put_tag_missing_name_400(self):
+        self.login(ADMIN_USERNAME)
+
+        tag_to_update = db.session.query(Tag).first()
+        uri = f"api/v1/tag/{tag_to_update.id}"
+        rv = self.client.put(uri, json={"description": "new description"})
+
+        assert rv.status_code == 400
+
+    @pytest.mark.usefixtures("create_tags")
+    def test_put_tag_follows_delete_rules(self):
+        """
+        Tag API: ``PUT /api/v1/tag/<pk>`` applies the same ownership and
+        system-tag rules as ``DeleteTagsCommand``.
+        """
+        tag = db.session.query(Tag).filter(Tag.name == "example_tag_1").one()
+        system_tag = Tag(name="type:put_example", type=TagType.type)
+        db.session.add(system_tag)
+        db.session.commit()
+        tag_id, system_tag_id = tag.id, system_tag.id
+
+        try:
+            # a non-admin, non-creator user may not change the tag
+            self.login(GAMMA_USERNAME)
+            rv = self.client.put(
+                f"api/v1/tag/{tag_id}",
+                json={"name": "renamed_by_gamma", "description": "x"},
+            )
+            assert rv.status_code == 422
+            assert rv.json == {
+                "message": {"tags": ["Access denied to tag example_tag_1"]}
+            }
+            assert db.session.query(Tag).filter(Tag.name == "example_tag_1").count()
+            assert (
+                not db.session.query(Tag).filter(Tag.name == "renamed_by_gamma").count()
+            )
+
+            # system-generated tags are refused outright, even for an admin
+            self.logout()
+            self.login(ADMIN_USERNAME)
+            rv = self.client.put(
+                f"api/v1/tag/{system_tag_id}",
+                json={"name": "renamed_system", "description": "x"},
+            )
+            assert rv.status_code == 422
+            assert rv.json == {
+                "message": {
+                    "tags": [
+                        "Tag type:put_example is a system tag and cannot be updated"
+                    ]
+                }
+            }
+            assert db.session.query(Tag).filter(Tag.name == "type:put_example").count()
+
+            # an admin may change a custom tag
+            payload = {"name": "renamed_by_admin", "description": "x"}
+            rv = self.client.put(f"api/v1/tag/{tag_id}", json=payload)
+            assert rv.status_code == 200
+            assert rv.json == {"id": tag_id, "result": payload}
+            db.session.expire_all()
+            assert db.session.query(Tag).filter(Tag.id == tag_id).one().name == (
+                "renamed_by_admin"
+            )
+        finally:
+            db.session.query(Tag).filter(Tag.id == system_tag_id).delete()
+            db.session.commit()
+
+    def test_put_tag_created_by_another_user(self):
+        """
+        Tag API: a Gamma user may not change a tag another user created, and
+        may change one they created themselves.
+        """
+        admin_tag = Tag(
+            name="put_admin_owned",
+            description="admin description",
+            type=TagType.custom,
+            created_by_fk=self.get_user(ADMIN_USERNAME).id,
+        )
+        gamma_tag = Tag(
+            name="put_gamma_owned",
+            type=TagType.custom,
+            created_by_fk=self.get_user(GAMMA_USERNAME).id,
+        )
+        db.session.add_all([admin_tag, gamma_tag])
+        db.session.commit()
+        admin_tag_id, gamma_tag_id = admin_tag.id, gamma_tag.id
+
+        try:
+            self.login(GAMMA_USERNAME)
+            rv = self.client.put(
+                f"api/v1/tag/{admin_tag_id}",
+                json={"name": "put_renamed_by_gamma", "description": "x"},
+            )
+            assert rv.status_code == 422
+            assert rv.json == {
+                "message": {"tags": ["Access denied to tag put_admin_owned"]}
+            }
+            db.session.expire_all()
+            unchanged = db.session.query(Tag).filter(Tag.id == admin_tag_id).one()
+            assert unchanged.name == "put_admin_owned"
+            assert unchanged.description == "admin description"
+
+            payload = {"name": "put_gamma_renamed", "description": "mine"}
+            rv = self.client.put(f"api/v1/tag/{gamma_tag_id}", json=payload)
+            assert rv.status_code == 200
+            assert rv.json == {"id": gamma_tag_id, "result": payload}
+            db.session.expire_all()
+            changed = db.session.query(Tag).filter(Tag.id == gamma_tag_id).one()
+            assert changed.name == "put_gamma_renamed"
+            assert changed.description == "mine"
+        finally:
+            db.session.query(Tag).filter(
+                Tag.id.in_([admin_tag_id, gamma_tag_id])
+            ).delete(synchronize_session=False)
+            db.session.commit()
+
+    def test_put_tag_unchanged_details_by_another_user(self):
+        """
+        Tag API: a user who did not create a tag may resubmit its name and
+        description unchanged (as the Edit Tag modal does) to edit their own
+        associations, but may not change either field.
+        """
+        tag = Tag(
+            name="put_details_kept",
+            description="admin description",
+            type=TagType.custom,
+            created_by_fk=self.get_user(ADMIN_USERNAME).id,
+        )
+        db.session.add(tag)
+        db.session.commit()
+        tag_id = tag.id
+
+        try:
+            self.login(GAMMA_USERNAME)
+            payload = {
+                "name": "put_details_kept",
+                "description": "admin description",
+                "objects_to_tag": [],
+            }
+            rv = self.client.put(f"api/v1/tag/{tag_id}", json=payload)
+            assert rv.status_code == 200
+            assert rv.json == {"id": tag_id, "result": payload}
+
+            rv = self.client.put(
+                f"api/v1/tag/{tag_id}",
+                json={**payload, "description": "gamma description"},
+            )
+            assert rv.status_code == 422
+            assert rv.json == {
+                "message": {"tags": ["Access denied to tag put_details_kept"]}
+            }
+
+            db.session.expire_all()
+            unchanged = db.session.query(Tag).filter(Tag.id == tag_id).one()
+            assert unchanged.name == "put_details_kept"
+            assert unchanged.description == "admin description"
+        finally:
+            db.session.query(Tag).filter(Tag.id == tag_id).delete()
+            db.session.commit()
+
+    def test_put_tag_duplicate_name(self):
+        """
+        Tag API: renaming a tag to a name that is taken returns a 422.
+        """
+        self.login(ADMIN_USERNAME)
+        first = Tag(name="put_duplicate_first", type=TagType.custom)
+        second = Tag(name="put_duplicate_second", type=TagType.custom)
+        db.session.add_all([first, second])
+        db.session.commit()
+        first_id, second_id = first.id, second.id
+
+        try:
+            rv = self.client.put(
+                f"api/v1/tag/{second_id}", json={"name": "put_duplicate_first"}
+            )
+            assert rv.status_code == 422
+            assert rv.json == {"message": "Tag could not be updated."}
+            db.session.expire_all()
+            assert (
+                db.session.query(Tag).filter(Tag.id == second_id).one().name
+                == "put_duplicate_second"
+            )
+        finally:
+            db.session.query(Tag).filter(Tag.id.in_([first_id, second_id])).delete(
+                synchronize_session=False
+            )
+            db.session.commit()
+
+    def test_post_tag_existing_name_keeps_description(self):
+        """
+        Tag API: posting a name that already exists reuses the tag. Its
+        description changes only for an admin or the tag's creator, on both
+        ``POST /api/v1/tag/`` and ``POST /api/v1/tag/bulk_create``.
+        """
+        tag = Tag(
+            name="post_details_kept",
+            description="admin description",
+            type=TagType.custom,
+            created_by_fk=self.get_user(ADMIN_USERNAME).id,
+        )
+        db.session.add(tag)
+        db.session.commit()
+        tag_id = tag.id
+
+        def description() -> str:
+            db.session.expire_all()
+            return db.session.query(Tag).filter(Tag.id == tag_id).one().description
+
+        try:
+            self.login(GAMMA_USERNAME)
+            rv = self.client.post(
+                "api/v1/tag/",
+                json={"name": "post_details_kept", "description": "gamma description"},
+            )
+            assert rv.status_code == 201
+            assert description() == "admin description"
+
+            rv = self.client.post(
+                "api/v1/tag/bulk_create",
+                json={"tags": [{"name": "post_details_kept"}]},
+            )
+            assert rv.status_code == 200
+            assert description() == "admin description"
+
+            self.logout()
+            self.login(ADMIN_USERNAME)
+            rv = self.client.post(
+                "api/v1/tag/",
+                json={"name": "post_details_kept", "description": "new description"},
+            )
+            assert rv.status_code == 201
+            assert description() == "new description"
+
+            # Without a description in the request, the admin (who is also
+            # the creator here) keeps the existing one on all three routes.
+            rv = self.client.post(
+                "api/v1/tag/bulk_create",
+                json={"tags": [{"name": "post_details_kept"}]},
+            )
+            assert rv.status_code == 200
+            assert description() == "new description"
+
+            rv = self.client.post("api/v1/tag/", json={"name": "post_details_kept"})
+            assert rv.status_code == 201
+            assert description() == "new description"
+
+            rv = self.client.put(
+                f"api/v1/tag/{tag_id}", json={"name": "post_details_kept"}
+            )
+            assert rv.status_code == 200
+            assert description() == "new description"
+        finally:
+            db.session.query(Tag).filter(Tag.id == tag_id).delete()
+            db.session.commit()
+
+    def test_put_tag_unknown_object_type(self):
+        """
+        Tag API: an unknown object type in ``objects_to_tag`` returns a 422
+        that names the value.
+        """
+        self.login(ADMIN_USERNAME)
+        tag = Tag(name="put_bad_object_type", type=TagType.custom)
+        db.session.add(tag)
+        db.session.commit()
+        tag_id = tag.id
+
+        try:
+            rv = self.client.put(
+                f"api/v1/tag/{tag_id}",
+                json={
+                    "name": "put_bad_object_type",
+                    "objects_to_tag": [["not_a_type", 1]],
+                },
+            )
+            assert rv.status_code == 422
+            assert rv.json == {
+                "message": {"objects_to_tag": ["invalid object type not_a_type"]}
+            }
+        finally:
+            db.session.query(Tag).filter(Tag.id == tag_id).delete()
+            db.session.commit()
+
+    def test_put_tag_not_found(self):
+        self.login(ADMIN_USERNAME)
+        existing_ids = [tag_id for (tag_id,) in db.session.query(Tag.id).all()]
+        non_existent_id = max(existing_ids, default=0) + 1
+        rv = self.client.put(
+            f"api/v1/tag/{non_existent_id}",
+            json={"name": "missing", "description": "x"},
+        )
+        assert rv.status_code == 404
+        assert rv.json == {"message": "Not found"}
 
     @pytest.mark.usefixtures("load_world_bank_dashboard_with_slices")
     def test_post_bulk_tag(self):
@@ -726,6 +1195,7 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
                 TaggedObject.object_id == dashboard.id,
                 TaggedObject.object_type == ObjectType.dashboard,
                 Tag.type == TagType.custom,
+                Tag.name.in_(tags),
             )
         )
         assert tagged_objects.count() == 2
@@ -737,9 +1207,30 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
                 TaggedObject.object_id == chart.id,
                 TaggedObject.object_type == ObjectType.chart,
                 Tag.type == TagType.custom,
+                Tag.name.in_(tags),
             )
         )
         assert tagged_objects.count() == 2
+
+    def test_post_bulk_tag_missing_name_400(self):
+        self.login(ADMIN_USERNAME)
+        uri = "api/v1/tag/bulk_create"
+        rv = self.client.post(uri, json={"tags": [{"description": "no name"}]})
+
+        assert rv.status_code == 400
+
+    def test_post_bulk_tag_name_only(self):
+        self.login(ADMIN_USERNAME)
+        uri = "api/v1/tag/bulk_create"
+        rv = self.client.post(uri, json={"tags": [{"name": "bulk_name_only"}]})
+
+        assert rv.status_code == 200
+        tag = (
+            db.session.query(Tag)
+            .filter(Tag.name == "bulk_name_only", Tag.type == TagType.custom)
+            .one_or_none()
+        )
+        assert tag is not None
 
     @pytest.mark.usefixtures("load_world_bank_dashboard_with_slices")
     def test_post_bulk_tag_skipped_tags_perm(self):
@@ -782,5 +1273,127 @@ class TestTagApi(InsertChartMixin, SupersetTestCase):
 
         assert rv.status_code == 200
         result = rv.json["result"]
-        assert len(result["objects_tagged"]) == 2
-        assert len(result["objects_skipped"]) == 1
+        # Alpha owns only alpha_dash, so only that is tagged; the World Bank
+        # dashboard and chart it does not own are skipped (objects the caller
+        # cannot modify are not tagged, including via the bulk-create path).
+        assert len(result["objects_tagged"]) == 1
+        assert len(result["objects_skipped"]) == 2
+
+    def test_create_tag_mysql_compatibility(self) -> None:
+        """
+        Test creating a tag via API to ensure MySQL compatibility.
+
+        This test verifies the fix for issue #32484 where tag creation
+        failed with MySQL due to Markup objects being used instead of strings.
+        """
+
+        self.login(ADMIN_USERNAME)
+
+        tag_name = "mysql-fix-verification-20251111"
+        uri = "api/v1/tag/"
+
+        # Create a tag via the API (tags can only be created with objects_to_tag)
+        # So we'll create a simple tag and verify it in the database
+        data = {
+            "name": tag_name,
+            "description": "Test tag for MySQL compatibility verification",
+            "objects_to_tag": [],  # Empty list is acceptable
+        }
+
+        rv = self.client.post(uri, json=data)
+
+        # Should succeed without SQL errors (201 for created or 200 for success)
+        assert rv.status_code in [
+            200,
+            201,
+        ], f"Tag creation should succeed, got {rv.status_code}"
+
+        # Query the database to verify the tag was created correctly
+        created_tag = db.session.query(Tag).filter_by(name=tag_name).first()
+        assert created_tag is not None, "Tag should exist in database"
+
+        # Critical check: ensure the tag name is a plain string, not Markup
+        assert isinstance(created_tag.name, str), "Tag name should be a plain string"
+        assert not isinstance(created_tag.name, Markup), (
+            "Tag name should NOT be a Markup object"
+        )
+        assert created_tag.name.__class__ is str, "Tag name should be exactly str type"
+        assert created_tag.name == tag_name, "Tag name should match the input"
+
+        # Cleanup
+        db.session.delete(created_tag)
+        db.session.commit()
+
+    def test_bulk_create_and_update_skip_inaccessible_objects(self):
+        """A non-editor with the Tag write permission must not create tag
+        relationships on a dashboard they cannot access, via either bulk_create
+        or PUT /tag/<id>. The single-object path already enforced this; these two
+        paths must too (object is looked up bypassing the access base filter, so
+        an inaccessible object is checked instead of silently passing through)."""
+        admin = self.get_user(ADMIN_USERNAME)
+        victim = Dashboard(
+            dashboard_title="tag_access_victim_dashboard",
+            slug="tag-access-victim",
+            published=False,
+            editors=subjects_from_users([admin]),
+        )
+        db.session.add(victim)
+        db.session.commit()
+        vid = victim.id
+
+        self.login(GAMMA_USERNAME)
+
+        # bulk_create must skip the inaccessible dashboard.
+        self.client.post(
+            "api/v1/tag/bulk_create",
+            json={
+                "tags": [
+                    {"name": "tag_access_bulk", "objects_to_tag": [["dashboard", vid]]}
+                ]
+            },
+        )
+        bulk_rows = (
+            db.session.query(TaggedObject)
+            .join(Tag)
+            .filter(TaggedObject.object_id == vid, Tag.name == "tag_access_bulk")
+            .count()
+        )
+        assert bulk_rows == 0, "bulk_create tagged a dashboard the user cannot access"
+
+        # PUT /tag/<id> must skip the inaccessible dashboard too. Create the tag
+        # without a (denied) relationship first, then attempt to attach the victim.
+        # The Gamma user is the tag's creator, so the update itself is allowed
+        # and only the object is skipped.
+        put_tag = Tag(
+            name="tag_access_put",
+            type=TagType.custom,
+            created_by_fk=self.get_user(GAMMA_USERNAME).id,
+        )
+        db.session.add(put_tag)
+        db.session.commit()
+        put_tag_id = put_tag.id
+        rv = self.client.put(
+            f"api/v1/tag/{put_tag_id}",
+            json={"name": "tag_access_put", "objects_to_tag": [["dashboard", vid]]},
+        )
+        assert rv.status_code == 200
+        put_rows = (
+            db.session.query(TaggedObject)
+            .filter(TaggedObject.object_id == vid, TaggedObject.tag_id == put_tag_id)
+            .count()
+        )
+        assert put_rows == 0, "tag update tagged a dashboard the user cannot access"
+
+        # Cleanup
+        db.session.query(TaggedObject).filter(
+            TaggedObject.tag_id.in_(
+                db.session.query(Tag.id).filter(
+                    Tag.name.in_(["tag_access_bulk", "tag_access_put"])
+                )
+            )
+        ).delete(synchronize_session=False)
+        db.session.query(Tag).filter(
+            Tag.name.in_(["tag_access_bulk", "tag_access_put"])
+        ).delete(synchronize_session=False)
+        db.session.query(Dashboard).filter(Dashboard.id == vid).delete()
+        db.session.commit()

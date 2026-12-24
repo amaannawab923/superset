@@ -14,22 +14,22 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
+# pylint: disable=consider-using-transaction
 # isort:skip_file
 """Unit tests for Superset"""
 
-from datetime import datetime
 from io import BytesIO
 from typing import Optional
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import is_zipfile, ZipFile
 
 import yaml
 import pytest
-import prison
+import rison
 from freezegun import freeze_time
 from sqlalchemy.sql import func, and_
 
-from superset import db
+from superset import db, security_manager
 from superset.models.core import Database
 from superset.models.core import FavStar
 from superset.models.sql_lab import SavedQuery
@@ -37,7 +37,7 @@ from superset.tags.models import ObjectType, Tag, TaggedObject
 from superset.utils.database import get_example_database
 from superset.utils import json
 
-from tests.integration_tests.base_tests import SupersetTestCase
+from tests.integration_tests.base_tests import capture_statements, SupersetTestCase
 from tests.integration_tests.constants import ADMIN_USERNAME, GAMMA_SQLLAB_USERNAME
 from tests.integration_tests.fixtures.importexport import (
     database_config,
@@ -201,10 +201,7 @@ class TestSavedQueryApi(SupersetTestCase):
         """
         Saved Query API: Test get list saved query
         """
-        admin = self.get_user("admin")
-        saved_queries = (
-            db.session.query(SavedQuery).filter(SavedQuery.created_by == admin).all()
-        )
+        saved_queries = db.session.query(SavedQuery).all()
 
         self.login(ADMIN_USERNAME)
         uri = "api/v1/saved_query/"
@@ -245,20 +242,48 @@ class TestSavedQueryApi(SupersetTestCase):
         data = json.loads(rv.data.decode("utf-8"))
         assert data["count"] == len(saved_queries)
 
+    def test_get_list_saved_query_statement_count_is_per_page(self):
+        """
+        Saved Query API: Test get list does not run a statement per row
+        """
+        saved_queries = [
+            self.insert_default_saved_query(label=f"label{cx}", schema=f"schema{cx}")
+            for cx in range(SAVED_QUERIES_FIXTURE_COUNT)
+        ]
+        # Keep a reference so the session does not drop and reload the database.
+        database = get_example_database()  # noqa: F841
+        try:
+            self.login(ADMIN_USERNAME)
+
+            def get_list(page_size: int):
+                query = {"page_size": page_size}
+                return self.client.get(f"api/v1/saved_query/?q={rison.dumps(query)}")
+
+            get_list(1)
+            counts = {}
+            for page_size in (1, SAVED_QUERIES_FIXTURE_COUNT):
+                with capture_statements() as statements:
+                    rv = get_list(page_size)
+                assert rv.status_code == 200
+                assert len(json.loads(rv.data.decode("utf-8"))["result"]) == page_size
+                counts[page_size] = len(statements)
+            assert counts[1] == counts[SAVED_QUERIES_FIXTURE_COUNT]
+        finally:
+            for saved_query in saved_queries:
+                db.session.delete(saved_query)
+            db.session.commit()
+
     @pytest.mark.usefixtures("create_saved_queries")
     def test_get_list_sort_saved_query(self):
         """
         Saved Query API: Test get list and sort saved query
         """
-        admin = self.get_user("admin")
         saved_queries = (
-            db.session.query(SavedQuery)
-            .filter(SavedQuery.created_by == admin)
-            .order_by(SavedQuery.schema.asc())
-        ).all()
+            db.session.query(SavedQuery).order_by(SavedQuery.schema.asc()).all()
+        )
         self.login(ADMIN_USERNAME)
         query_string = {"order_column": "schema", "order_direction": "asc"}
-        uri = f"api/v1/saved_query/?q={prison.dumps(query_string)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(query_string)}"
         rv = self.get_assert_metric(uri, "get_list")
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
@@ -270,7 +295,7 @@ class TestSavedQueryApi(SupersetTestCase):
             "order_column": "database.database_name",
             "order_direction": "asc",
         }
-        uri = f"api/v1/saved_query/?q={prison.dumps(query_string)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(query_string)}"
         rv = self.get_assert_metric(uri, "get_list")
         assert rv.status_code == 200
 
@@ -278,7 +303,7 @@ class TestSavedQueryApi(SupersetTestCase):
             "order_column": "created_by.first_name",
             "order_direction": "asc",
         }
-        uri = f"api/v1/saved_query/?q={prison.dumps(query_string)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(query_string)}"
         rv = self.get_assert_metric(uri, "get_list")
         assert rv.status_code == 200
 
@@ -294,7 +319,7 @@ class TestSavedQueryApi(SupersetTestCase):
         query_string = {
             "filters": [{"col": "label", "opr": "ct", "value": "2"}],
         }
-        uri = f"api/v1/saved_query/?q={prison.dumps(query_string)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(query_string)}"
         rv = self.get_assert_metric(uri, "get_list")
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
@@ -306,20 +331,15 @@ class TestSavedQueryApi(SupersetTestCase):
         Saved Query API: Test get list and database saved query
         """
         example_db = get_example_database()
-        admin_user = self.get_user("admin")
-
         all_db_queries = (
-            db.session.query(SavedQuery)
-            .filter(SavedQuery.db_id == example_db.id)
-            .filter(SavedQuery.created_by_fk == admin_user.id)
-            .all()
+            db.session.query(SavedQuery).filter(SavedQuery.db_id == example_db.id).all()
         )
 
         self.login(ADMIN_USERNAME)
         query_string = {
             "filters": [{"col": "database", "opr": "rel_o_m", "value": example_db.id}],
         }
-        uri = f"api/v1/saved_query/?q={prison.dumps(query_string)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(query_string)}"
         rv = self.get_assert_metric(uri, "get_list")
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
@@ -344,7 +364,7 @@ class TestSavedQueryApi(SupersetTestCase):
         query_string = {
             "filters": [{"col": "schema", "opr": "eq", "value": schema_name}],
         }
-        uri = f"api/v1/saved_query/?q={prison.dumps(query_string)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(query_string)}"
         rv = self.get_assert_metric(uri, "get_list")
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
@@ -367,7 +387,7 @@ class TestSavedQueryApi(SupersetTestCase):
         query_string = {
             "filters": [{"col": "label", "opr": "all_text", "value": "schema2"}],
         }
-        uri = f"api/v1/saved_query/?q={prison.dumps(query_string)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(query_string)}"
         rv = self.get_assert_metric(uri, "get_list")
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
@@ -389,7 +409,7 @@ class TestSavedQueryApi(SupersetTestCase):
         query_string = {
             "filters": [{"col": "label", "opr": "all_text", "value": "label3"}],
         }
-        uri = f"api/v1/saved_query/?q={prison.dumps(query_string)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(query_string)}"
         rv = self.get_assert_metric(uri, "get_list")
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
@@ -401,17 +421,13 @@ class TestSavedQueryApi(SupersetTestCase):
         Saved Query API: Test get list and custom filter (sql) saved query
         """
         self.login(ADMIN_USERNAME)
-        admin = self.get_user("admin")
         all_queries = (
-            db.session.query(SavedQuery)
-            .filter(SavedQuery.created_by == admin)
-            .filter(SavedQuery.sql.ilike("%table%"))
-            .all()
+            db.session.query(SavedQuery).filter(SavedQuery.sql.ilike("%table%")).all()
         )
         query_string = {
             "filters": [{"col": "label", "opr": "all_text", "value": "table"}],
         }
-        uri = f"api/v1/saved_query/?q={prison.dumps(query_string)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(query_string)}"
         rv = self.get_assert_metric(uri, "get_list")
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
@@ -423,17 +439,15 @@ class TestSavedQueryApi(SupersetTestCase):
         Saved Query API: Test get list and custom filter (description) saved query
         """
         self.login(ADMIN_USERNAME)
-        admin = self.get_user("admin")
         all_queries = (
             db.session.query(SavedQuery)
-            .filter(SavedQuery.created_by == admin)
             .filter(SavedQuery.description.ilike("%cool%"))
             .all()
         )
         query_string = {
             "filters": [{"col": "label", "opr": "all_text", "value": "cool"}],
         }
-        uri = f"api/v1/saved_query/?q={prison.dumps(query_string)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(query_string)}"
         rv = self.get_assert_metric(uri, "get_list")
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
@@ -508,7 +522,7 @@ class TestSavedQueryApi(SupersetTestCase):
             "columns": ["label"],
         }
         self.login(ADMIN_USERNAME)
-        uri = f"api/v1/saved_query/?q={prison.dumps(arguments)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(arguments)}"
         rv = self.client.get(uri)
         data = json.loads(rv.data.decode("utf-8"))
         assert rv.status_code == 200
@@ -520,17 +534,12 @@ class TestSavedQueryApi(SupersetTestCase):
         # Test not favorite saves queries
         expected_models = (
             db.session.query(SavedQuery)
-            .filter(
-                and_(
-                    ~SavedQuery.id.in_(users_favorite_query),
-                    SavedQuery.created_by == admin,
-                )
-            )
+            .filter(and_(~SavedQuery.id.in_(users_favorite_query)))
             .order_by(SavedQuery.label.asc())
             .all()
         )
         arguments["filters"][0]["value"] = False
-        uri = f"api/v1/saved_query/?q={prison.dumps(arguments)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(arguments)}"
         rv = self.client.get(uri)
         data = json.loads(rv.data.decode("utf-8"))
         assert rv.status_code == 200
@@ -551,7 +560,7 @@ class TestSavedQueryApi(SupersetTestCase):
         """
         self.login(ADMIN_USERNAME)
         params = {"keys": ["permissions"]}
-        uri = f"api/v1/saved_query/_info?q={prison.dumps(params)}"
+        uri = f"api/v1/saved_query/_info?q={rison.dumps(params)}"
         rv = self.get_assert_metric(uri, "info")
         data = json.loads(rv.data.decode("utf-8"))
         assert rv.status_code == 200
@@ -591,9 +600,11 @@ class TestSavedQueryApi(SupersetTestCase):
         """
         SavedQuery API: Test distinct schemas
         """
-        admin = self.get_user("admin")
-        saved_queries = (
-            db.session.query(SavedQuery).filter(SavedQuery.created_by == admin).all()
+        schemas = (
+            db.session.query(SavedQuery.schema)
+            .distinct()
+            .order_by(SavedQuery.schema)
+            .all()
         )
 
         self.login(ADMIN_USERNAME)
@@ -602,11 +613,8 @@ class TestSavedQueryApi(SupersetTestCase):
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
         expected_response = {
-            "count": len(saved_queries),
-            "result": [
-                {"text": f"schema{i}", "value": f"schema{i}"}
-                for i in range(len(saved_queries))
-            ],
+            "count": len(schemas),
+            "result": [{"text": schema, "value": schema} for (schema,) in schemas],
         }
         assert data == expected_response
 
@@ -628,7 +636,7 @@ class TestSavedQueryApi(SupersetTestCase):
             db.session.query(SavedQuery).filter(SavedQuery.label == "label1").all()[0]
         )
         self.login(ADMIN_USERNAME)
-        with freeze_time(datetime.now()):
+        with freeze_time(saved_query.changed_on):
             uri = f"api/v1/saved_query/{saved_query.id}"
             rv = self.get_assert_metric(uri, "get")
             assert rv.status_code == 200
@@ -698,6 +706,247 @@ class TestSavedQueryApi(SupersetTestCase):
         # Rollback changes
         db.session.delete(model)
         db.session.commit()
+
+    def test_create_saved_query_blank_label(self) -> None:
+        """
+        Saved Query API: Test create rejects blank/whitespace-only labels
+        """
+        example_db = get_example_database()
+        self.login(ADMIN_USERNAME)
+        uri = "api/v1/saved_query/"
+
+        for label in ("", "   ", "\t\n"):
+            post_data = {
+                "schema": "schema1",
+                "label": label,
+                "description": "some description",
+                "sql": "SELECT col1, col2 from table1",
+                "db_id": example_db.id,
+            }
+            rv = self.client.post(uri, json=post_data)
+            data = json.loads(rv.data.decode("utf-8"))
+            assert rv.status_code == 422
+            assert "label" in data["message"]
+
+    def test_create_saved_query_strips_label(self) -> None:
+        """
+        Saved Query API: Test create trims surrounding whitespace from labels
+        """
+        example_db = get_example_database()
+        self.login(ADMIN_USERNAME)
+        uri = "api/v1/saved_query/"
+
+        post_data = {
+            "schema": "schema1",
+            "label": "  label1  ",
+            "description": "some description",
+            "sql": "SELECT col1, col2 from table1",
+            "db_id": example_db.id,
+        }
+        rv = self.client.post(uri, json=post_data)
+        data = json.loads(rv.data.decode("utf-8"))
+        assert rv.status_code == 201
+
+        model = db.session.query(SavedQuery).get(data.get("id"))
+        assert model.label == "label1"
+
+        # Rollback changes
+        db.session.delete(model)
+        db.session.commit()
+
+    def test_create_saved_query_duplicate_label(self) -> None:
+        """
+        Saved Query API: Test create rejects a label already used by the same
+        user on the same database
+        """
+        example_db = get_example_database()
+        self.login(ADMIN_USERNAME)
+        uri = "api/v1/saved_query/"
+
+        post_data = {
+            "schema": "schema1",
+            "label": "duplicate label",
+            "description": "some description",
+            "sql": "SELECT col1, col2 from table1",
+            "db_id": example_db.id,
+        }
+        created_ids: list[int] = []
+        try:
+            rv = self.client.post(uri, json=post_data)
+            assert rv.status_code == 201
+            created_ids.append(json.loads(rv.data.decode("utf-8"))["id"])
+
+            rv = self.client.post(uri, json=post_data)
+            if rv.status_code == 201:
+                created_ids.append(json.loads(rv.data.decode("utf-8"))["id"])
+            assert rv.status_code == 422
+            assert "A saved query with this name already exists" in rv.data.decode(
+                "utf-8"
+            )
+        finally:
+            # Rollback changes
+            db.session.query(SavedQuery).filter(SavedQuery.id.in_(created_ids)).delete(
+                synchronize_session=False
+            )
+            db.session.commit()
+
+    @pytest.mark.usefixtures("create_saved_queries")
+    def test_update_saved_query_duplicate_label(self) -> None:
+        """
+        Saved Query API: Test update rejects renaming to a label already used
+        by another saved query of the same user on the same database
+        """
+        saved_query = (
+            db.session.query(SavedQuery).filter(SavedQuery.label == "label1").all()[0]
+        )
+
+        self.login(ADMIN_USERNAME)
+        uri = f"api/v1/saved_query/{saved_query.id}"
+
+        rv = self.client.put(uri, json={"label": "label2"})
+        assert rv.status_code == 422
+        assert "A saved query with this name already exists" in rv.data.decode("utf-8")
+
+        model = db.session.query(SavedQuery).get(saved_query.id)
+        assert model.label == "label1"
+
+    def _post_saved_query(self, label: str, db_id: int):
+        return self.client.post(
+            "api/v1/saved_query/",
+            json={
+                "schema": "schema1",
+                "label": label,
+                "sql": "SELECT col1, col2 from table1",
+                "db_id": db_id,
+            },
+        )
+
+    def _delete_saved_queries_by_label(self, label: str) -> None:
+        db.session.query(SavedQuery).filter(SavedQuery.label == label).delete(
+            synchronize_session=False
+        )
+        db.session.commit()
+
+    def test_create_saved_query_duplicate_label_ignores_surrounding_whitespace(
+        self,
+    ) -> None:
+        """
+        Saved Query API: Test create rejects a padded copy of an existing label
+        """
+        example_db = get_example_database()
+        self.login(ADMIN_USERNAME)
+        try:
+            assert self._post_saved_query(
+                "padded label", example_db.id
+            ).status_code == (201)
+            rv = self._post_saved_query("  padded label  ", example_db.id)
+            assert rv.status_code == 422
+        finally:
+            self._delete_saved_queries_by_label("padded label")
+
+    def test_create_saved_query_same_label_different_database(self) -> None:
+        """
+        Saved Query API: Test the same label is allowed on a different database
+        """
+        example_db = get_example_database()
+        other_db = Database(database_name="other_db", sqlalchemy_uri="sqlite://")
+        db.session.add(other_db)
+        db.session.commit()
+        self.login(ADMIN_USERNAME)
+        try:
+            assert self._post_saved_query(
+                "shared label", example_db.id
+            ).status_code == (201)
+            assert self._post_saved_query("shared label", other_db.id).status_code == (
+                201
+            )
+        finally:
+            self._delete_saved_queries_by_label("shared label")
+            db.session.delete(other_db)
+            db.session.commit()
+
+    def test_create_saved_query_same_label_different_user(self) -> None:
+        """
+        Saved Query API: Test the same label is allowed for a different user
+        """
+        example_db = get_example_database()
+        self.insert_default_saved_query(
+            label="other users label", username="gamma_sqllab"
+        )
+        self.login(ADMIN_USERNAME)
+        try:
+            rv = self._post_saved_query("other users label", example_db.id)
+            assert rv.status_code == 201
+        finally:
+            self._delete_saved_queries_by_label("other users label")
+
+    def test_update_saved_query_keeps_own_label(self) -> None:
+        """
+        Saved Query API: Test update may resubmit the saved query's own label
+        """
+        saved_query = self.insert_default_saved_query(label="own label")
+        self.login(ADMIN_USERNAME)
+        try:
+            rv = self.client.put(
+                f"api/v1/saved_query/{saved_query.id}",
+                json={"label": "own label", "description": "changed"},
+            )
+            assert rv.status_code == 200
+        finally:
+            self._delete_saved_queries_by_label("own label")
+
+    def test_update_saved_query_rejects_padded_duplicate_label(self) -> None:
+        """
+        Saved Query API: Test update rejects a padded copy of another label
+        """
+        self.insert_default_saved_query(label="taken label")
+        saved_query = self.insert_default_saved_query(label="free label")
+        self.login(ADMIN_USERNAME)
+        try:
+            rv = self.client.put(
+                f"api/v1/saved_query/{saved_query.id}", json={"label": " taken label "}
+            )
+            assert rv.status_code == 422
+        finally:
+            self._delete_saved_queries_by_label("taken label")
+            self._delete_saved_queries_by_label("free label")
+
+    def test_update_saved_query_legacy_duplicate_stays_editable(self) -> None:
+        """
+        Saved Query API: Test a pre-existing duplicate can be edited as long as
+        its label is not changed
+        """
+        first = self.insert_default_saved_query(label="legacy label")
+        self.insert_default_saved_query(label="legacy label")
+        self.login(ADMIN_USERNAME)
+        try:
+            rv = self.client.put(
+                f"api/v1/saved_query/{first.id}",
+                json={"description": "edited", "sql": "SELECT 1"},
+            )
+            assert rv.status_code == 200
+            rv = self.client.put(
+                f"api/v1/saved_query/{first.id}", json={"label": "legacy label"}
+            )
+            assert rv.status_code == 200
+        finally:
+            self._delete_saved_queries_by_label("legacy label")
+
+    @pytest.mark.usefixtures("create_saved_queries")
+    def test_update_saved_query_blank_label(self) -> None:
+        """
+        Saved Query API: Test update rejects blank/whitespace-only labels
+        """
+        saved_query = (
+            db.session.query(SavedQuery).filter(SavedQuery.label == "label1").all()[0]
+        )
+        self.login(ADMIN_USERNAME)
+        uri = f"api/v1/saved_query/{saved_query.id}"
+
+        rv = self.client.put(uri, json={"label": "   "})
+        data = json.loads(rv.data.decode("utf-8"))
+        assert rv.status_code == 422
+        assert "label" in data["message"]
 
     @pytest.mark.usefixtures("create_saved_queries")
     def test_update_saved_query(self):
@@ -779,7 +1028,7 @@ class TestSavedQueryApi(SupersetTestCase):
         saved_query_ids = [saved_query.id for saved_query in saved_queries]
 
         self.login(ADMIN_USERNAME)
-        uri = f"api/v1/saved_query/?q={prison.dumps(saved_query_ids)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(saved_query_ids)}"
         rv = self.delete_assert_metric(uri, "bulk_delete")
         assert rv.status_code == 200
         response = json.loads(rv.data.decode("utf-8"))
@@ -799,7 +1048,7 @@ class TestSavedQueryApi(SupersetTestCase):
         saved_query_ids = [saved_query.id]
 
         self.login(ADMIN_USERNAME)
-        uri = f"api/v1/saved_query/?q={prison.dumps(saved_query_ids)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(saved_query_ids)}"
         rv = self.delete_assert_metric(uri, "bulk_delete")
         assert rv.status_code == 200
         response = json.loads(rv.data.decode("utf-8"))
@@ -814,9 +1063,32 @@ class TestSavedQueryApi(SupersetTestCase):
         """
         saved_query_ids = [1, "a"]
         self.login(ADMIN_USERNAME)
-        uri = f"api/v1/saved_query/?q={prison.dumps(saved_query_ids)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(saved_query_ids)}"
         rv = self.delete_assert_metric(uri, "bulk_delete")
         assert rv.status_code == 400
+
+    @pytest.mark.usefixtures("create_saved_queries")
+    @patch(
+        "superset.queries.saved_queries.filters.security_manager.can_access_all_queries"
+    )
+    def test_delete_bulk_saved_query_all_query_access_keeps_creator_filter(
+        self, mock_can_access_all_queries: Mock
+    ) -> None:
+        """
+        Saved Query API: Test all_query_access does not bypass creator scoping
+        for delete.
+        """
+        mock_can_access_all_queries.return_value = True
+        admin = self.get_user("admin")
+        sample_query = (
+            db.session.query(SavedQuery).filter(SavedQuery.created_by == admin).first()
+        )
+
+        self.login(GAMMA_SQLLAB_USERNAME)
+        uri = f"api/v1/saved_query/?q={rison.dumps([sample_query.id])}"
+        rv = self.delete_assert_metric(uri, "bulk_delete")
+        assert rv.status_code == 404
+        assert db.session.query(SavedQuery).get(sample_query.id) is not None
 
     @pytest.mark.usefixtures("create_saved_queries")
     def test_delete_bulk_saved_query_not_found(self):
@@ -827,7 +1099,7 @@ class TestSavedQueryApi(SupersetTestCase):
 
         saved_query_ids = [max_id + 1, max_id + 2]
         self.login(ADMIN_USERNAME)
-        uri = f"api/v1/saved_query/?q={prison.dumps(saved_query_ids)}"
+        uri = f"api/v1/saved_query/?q={rison.dumps(saved_query_ids)}"
         rv = self.delete_assert_metric(uri, "bulk_delete")
         assert rv.status_code == 404
 
@@ -843,11 +1115,50 @@ class TestSavedQueryApi(SupersetTestCase):
 
         self.login(ADMIN_USERNAME)
         argument = [sample_query.id]
-        uri = f"api/v1/saved_query/export/?q={prison.dumps(argument)}"
+        uri = f"api/v1/saved_query/export/?q={rison.dumps(argument)}"
         rv = self.client.get(uri)
         assert rv.status_code == 200
         buf = BytesIO(rv.data)
         assert is_zipfile(buf)
+
+    @pytest.mark.usefixtures("create_saved_queries")
+    def test_export_valid_token_sets_cookie(self):
+        """
+        Saved Query API: Test export echoes a valid token back as a cookie
+        """
+        admin = self.get_user("admin")
+        sample_query = (
+            db.session.query(SavedQuery).filter(SavedQuery.created_by == admin).first()
+        )
+
+        self.login(ADMIN_USERNAME)
+        argument = [sample_query.id]
+        token = "valid_token-123"  # noqa: S105
+        uri = f"api/v1/saved_query/export/?q={rison.dumps(argument)}&token={token}"
+        rv = self.client.get(uri)
+        assert rv.status_code == 200
+        cookie = self.client.get_cookie(token)
+        assert cookie is not None
+        assert cookie.value == "done"
+
+    @pytest.mark.usefixtures("create_saved_queries")
+    def test_export_invalid_token_skips_cookie(self):
+        """
+        Saved Query API: Test export ignores an invalid token instead of
+        setting it as a cookie name
+        """
+        admin = self.get_user("admin")
+        sample_query = (
+            db.session.query(SavedQuery).filter(SavedQuery.created_by == admin).first()
+        )
+
+        self.login(ADMIN_USERNAME)
+        argument = [sample_query.id]
+        token = "bad token;with=chars"  # noqa: S105
+        uri = f"api/v1/saved_query/export/?q={rison.dumps(argument)}&token={token}"
+        rv = self.client.get(uri)
+        assert rv.status_code == 200
+        assert self.client.get_cookie(token) is None
 
     @pytest.mark.usefixtures("create_saved_queries")
     def test_export_not_found(self):
@@ -858,7 +1169,7 @@ class TestSavedQueryApi(SupersetTestCase):
 
         self.login(ADMIN_USERNAME)
         argument = [max_id + 1, max_id + 2]
-        uri = f"api/v1/saved_query/export/?q={prison.dumps(argument)}"
+        uri = f"api/v1/saved_query/export/?q={rison.dumps(argument)}"
         rv = self.client.get(uri)
         assert rv.status_code == 404
 
@@ -874,7 +1185,7 @@ class TestSavedQueryApi(SupersetTestCase):
 
         self.login(GAMMA_SQLLAB_USERNAME)
         argument = [sample_query.id]
-        uri = f"api/v1/saved_query/export/?q={prison.dumps(argument)}"
+        uri = f"api/v1/saved_query/export/?q={rison.dumps(argument)}"
         rv = self.client.get(uri)
         assert rv.status_code == 404
 
@@ -911,7 +1222,7 @@ class TestSavedQueryApi(SupersetTestCase):
         response = json.loads(rv.data.decode("utf-8"))
 
         assert rv.status_code == 200
-        assert response == {"message": "OK"}
+        assert response == {"message": "OK", "warnings": []}
         database = (
             db.session.query(Database).filter_by(uuid=database_config["uuid"]).one()
         )
@@ -927,3 +1238,121 @@ class TestSavedQueryApi(SupersetTestCase):
         db.session.delete(saved_query)
         db.session.delete(database)
         db.session.commit()
+
+    @patch("superset.commands.database.importers.v1.utils.add_permissions")
+    def test_import_saved_queries_overwrite(self, mock_add_permissions):
+        """
+        Saved Query API: Test import existing saved query returns a typed 422,
+        not an unhandled 500, when overwrite is not passed.
+        """
+        self.login(ADMIN_USERNAME)
+        uri = "api/v1/saved_query/import/"
+
+        buf = self.create_saved_query_import()
+        form_data = {
+            "formData": (buf, "saved_query.zip"),
+        }
+        rv = self.client.post(uri, data=form_data, content_type="multipart/form-data")
+        response = json.loads(rv.data.decode("utf-8"))
+
+        assert rv.status_code == 200
+        assert response == {"message": "OK", "warnings": []}
+
+        # import again without overwrite flag: the existing saved query should
+        # be rejected with a typed 422 validation error (not a 500), and the
+        # exception must be caught locally by the endpoint rather
+        # than escaping to Flask's generic exception-dispatch machinery.
+        buf = self.create_saved_query_import()
+        form_data = {
+            "formData": (buf, "saved_query.zip"),
+        }
+        rv = self.client.post(uri, data=form_data, content_type="multipart/form-data")
+        response = json.loads(rv.data.decode("utf-8"))
+
+        assert rv.status_code == 422
+        assert len(response["errors"]) == 1
+        error = response["errors"][0]
+        assert error["message"].startswith("Error importing saved_queries")
+        assert error["error_type"] == "GENERIC_COMMAND_ERROR"
+        assert error["level"] == "warning"
+        assert "already exists and `overwrite=true` was not passed" in str(
+            error["extra"]
+        )
+
+        # import with overwrite flag
+        buf = self.create_saved_query_import()
+        form_data = {
+            "formData": (buf, "saved_query.zip"),
+            "overwrite": "true",
+        }
+        rv = self.client.post(uri, data=form_data, content_type="multipart/form-data")
+        response = json.loads(rv.data.decode("utf-8"))
+
+        assert rv.status_code == 200
+        assert response == {"message": "OK", "warnings": []}
+
+        database = (
+            db.session.query(Database).filter_by(uuid=database_config["uuid"]).one()
+        )
+        saved_query = (
+            db.session.query(SavedQuery)
+            .filter_by(uuid=saved_queries_config["uuid"])
+            .one()
+        )
+
+        db.session.delete(saved_query)
+        db.session.delete(database)
+        db.session.commit()
+
+    def test_saved_query_kept_when_its_owner_is_deleted(self) -> None:
+        """
+        Saved Query API: a deleted user's saved query is kept, and only
+        admins can still edit or delete it
+        """
+        username = "saved_query_owner_to_delete"
+        self.create_user_with_roles(username, ["Gamma", "sql_lab"])
+        self.login(username)
+        rv = self.client.post(
+            "api/v1/saved_query/",
+            json={
+                "label": "left behind",
+                "sql": "SELECT 1",
+                "schema": "schema1",
+                "db_id": get_example_database().id,
+            },
+        )
+        assert rv.status_code == 201
+        query_id = json.loads(rv.data.decode("utf-8"))["id"]
+        uri = f"api/v1/saved_query/{query_id}"
+        self.logout()
+
+        try:
+            self.login(ADMIN_USERNAME)
+            user_id = self.get_user(username).id
+            rv = self.client.delete(f"api/v1/security/users/{user_id}")
+            assert rv.status_code == 200
+            db.session.expire_all()
+            query = db.session.query(SavedQuery).get(query_id)
+            assert query is not None
+            assert query.created_by_fk is None
+
+            assert self.client.get(uri).status_code == 200
+            assert self.client.put(uri, json={"label": "renamed"}).status_code == 200
+            self.logout()
+
+            self.login(GAMMA_SQLLAB_USERNAME)
+            assert self.client.get(uri).status_code == 404
+            assert self.client.put(uri, json={"label": "mine"}).status_code == 404
+            assert self.client.delete(uri).status_code == 404
+            self.logout()
+
+            self.login(ADMIN_USERNAME)
+            assert self.client.delete(uri).status_code == 200
+            db.session.expire_all()
+            assert db.session.query(SavedQuery).get(query_id) is None
+        finally:
+            if query := db.session.query(SavedQuery).get(query_id):
+                db.session.delete(query)
+            if user := security_manager.find_user(username):
+                db.session.delete(user)
+            db.session.commit()

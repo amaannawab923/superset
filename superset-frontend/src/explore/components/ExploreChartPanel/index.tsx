@@ -16,40 +16,65 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useState, useEffect, useCallback, useMemo, ReactNode } from 'react';
-import Split from 'react-split';
 import {
-  DatasourceType,
+  useState,
+  useEffect,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useTransition,
+  ReactNode,
+} from 'react';
+import { isEqual } from 'lodash-es';
+import { useDispatch, useSelector } from 'react-redux';
+import Split from 'react-split';
+import { t } from '@apache-superset/core/translation';
+import {
   ensureIsArray,
   isFeatureEnabled,
   FeatureFlag,
-  getChartMetadataRegistry,
   SupersetClient,
-  t,
   QueryFormData,
   JsonObject,
   getExtensionsRegistry,
 } from '@superset-ui/core';
-import { css, styled, useTheme, Alert } from '@apache-superset/core/ui';
+import { logging } from '@apache-superset/core/utils';
+import { URL_PARAMS } from 'src/constants';
+import { getUrlParam } from 'src/utils/urlUtils';
+import useEffectEvent from 'src/hooks/useEffectEvent';
+import { ExploreStandaloneMode } from 'src/explore/constants';
+import { Loading } from '@superset-ui/core/components';
+import { css, styled, useTheme } from '@apache-superset/core/theme';
 import ChartContainer from 'src/components/Chart/ChartContainer';
+import { updateExploreChartState } from 'src/explore/actions/exploreActions';
+import {
+  createOwnStateWithChartState,
+  hasChartStateConverter,
+} from 'src/dashboard/util/chartStateConverter';
 import {
   getItem,
   setItem,
   LocalStorageKeys,
 } from 'src/utils/localStorageHelpers';
-import { SaveDatasetModal } from 'src/SqlLab/components/SaveDatasetModal';
-import { getDatasourceAsSaveableDataset } from 'src/utils/datasourceUtils';
 import { buildV1ChartDataPayload } from 'src/explore/exploreUtils';
 import { getChartRequiredFieldsMissingMessage } from 'src/utils/getChartRequiredFieldsMissingMessage';
 import type { ChartState, Datasource } from 'src/explore/types';
+import type { ExploreState } from 'src/explore/reducers/exploreReducer';
 import type { Slice } from 'src/types/Chart';
+import LastQueriedLabel from 'src/components/LastQueriedLabel';
 import { DataTablesPane } from '../DataTablesPane';
 import { ChartPills } from '../ChartPills';
 import { ExploreAlert } from '../ExploreAlert';
+import useTimeRangeAlert, { TIME_RANGE_REASON_ID } from './useTimeRangeAlert';
+import { LegacyAggregationAlert } from '../LegacyAggregationAlert';
 import useResizeDetectorByObserver from './useResizeDetectorByObserver';
+import StandaloneDownloadControl from './StandaloneDownloadControl';
 
 const extensionsRegistry = getExtensionsRegistry();
-const DefaultHeader: React.FC = ({ children }) => <>{children}</>;
+const DefaultHeader: React.FC<{ children?: React.ReactNode }> = ({
+  children,
+}) => <>{children}</>;
 
 export interface ExploreChartPanelProps {
   actions: {
@@ -79,7 +104,7 @@ export interface ExploreChartPanelProps {
   vizType: string;
   form_data: QueryFormData;
   ownState?: JsonObject;
-  standalone?: boolean;
+  standalone?: number;
   force?: boolean;
   timeout?: number;
   chartIsStale?: boolean;
@@ -87,6 +112,20 @@ export interface ExploreChartPanelProps {
   errorMessage?: ReactNode;
   triggerRender?: boolean;
   chartAlert?: string;
+  exploreState?: JsonObject;
+  // The form data the chart request sends, when it differs from `form_data`.
+  queryFormData?: QueryFormData;
+  // With time range limits on: whether a chart request may run now.
+  isQueryAllowed?: () => boolean;
+  timeRangeBusy?: boolean;
+  timeRangeFailed?: boolean;
+  timeRangeRetrying?: boolean;
+  onTimeRangeRetry?: () => void;
+  // Offered with the reason when the server refused a range the check let through.
+  onTimeRangeReasonRetry?: () => void;
+  // The time range reason a blocked run gets, shown in the chart area.
+  timeRangeReason?: string;
+  samplesDashboardId?: number;
 }
 
 type PanelSizes = [number, number];
@@ -111,8 +150,8 @@ const Styles = styled.div<{ showSplite: boolean }>`
   }
 
   .gutter {
-    border-top: 1px solid ${({ theme }) => theme.colorSplit};
-    border-bottom: 1px solid ${({ theme }) => theme.colorSplit};
+    border-top: 1px solid ${({ theme }) => theme.colorBorder};
+    border-bottom: 1px solid ${({ theme }) => theme.colorBorder};
     width: ${({ theme }) => theme.sizeUnit * 9}px;
     margin: ${({ theme }) => theme.sizeUnit * GUTTER_SIZE_FACTOR}px auto;
   }
@@ -123,9 +162,12 @@ const Styles = styled.div<{ showSplite: boolean }>`
   }
 `;
 
+const EMPTY_OBJECT: Record<string, never> = {};
+
 const ExploreChartPanel = ({
   chart,
   slice,
+  sliceName,
   vizType,
   ownState,
   triggerRender,
@@ -140,13 +182,65 @@ const ExploreChartPanel = ({
   chartIsStale,
   chartAlert,
   can_download: canDownload,
+  queryFormData: requestFormData,
+  isQueryAllowed,
+  timeRangeBusy,
+  timeRangeFailed,
+  timeRangeRetrying,
+  onTimeRangeRetry,
+  onTimeRangeReasonRetry,
+  timeRangeReason,
+  samplesDashboardId,
 }: ExploreChartPanelProps) => {
+  const incomingFormData = requestFormData ?? formData;
+  // form_data is rebuilt on every store update. Keep the previous object while
+  // its contents are unchanged, so an unrelated update leaves the chart alone.
+  // Each incoming object is compared once.
+  const chartFormDataRef = useRef({
+    incoming: incomingFormData,
+    stable: incomingFormData,
+  });
+  if (chartFormDataRef.current.incoming !== incomingFormData) {
+    const { stable } = chartFormDataRef.current;
+    chartFormDataRef.current = {
+      incoming: incomingFormData,
+      stable: isEqual(stable, incomingFormData) ? stable : incomingFormData,
+    };
+  }
+  const chartFormData = chartFormDataRef.current.stable;
+
   const theme = useTheme();
+  const dispatch = useDispatch();
+  const showDownload = getUrlParam(URL_PARAMS.showDownload);
   const gutterMargin = theme.sizeUnit * GUTTER_SIZE_FACTOR;
   const gutterHeight = theme.sizeUnit * GUTTER_SIZE_FACTOR;
+
+  const chartState = useSelector(
+    (state: { explore?: ExploreState }) =>
+      state.explore?.chartStates?.[chart.id],
+  );
+
+  const handleChartStateChange = useCallback(
+    (chartStateArg: JsonObject) => {
+      if (hasChartStateConverter(vizType)) {
+        dispatch(updateExploreChartState(chart.id, chartStateArg));
+      }
+    },
+    [dispatch, chart.id, vizType],
+  );
+
+  const mergedOwnState = useMemo(
+    () =>
+      createOwnStateWithChartState(
+        ownState || EMPTY_OBJECT,
+        chartState as { state?: JsonObject } | undefined,
+        vizType,
+      ),
+    [ownState, chartState, vizType],
+  );
+
   const {
     ref: chartPanelRef,
-    observerRef: resizeObserverRef,
     width: chartPanelWidth,
     height: chartPanelHeight,
   } = useResizeDetectorByObserver();
@@ -164,30 +258,23 @@ const ExploreChartPanel = ({
       : getItem(LocalStorageKeys.IsDatapanelOpen, false),
   );
 
-  const [showDatasetModal, setShowDatasetModal] = useState(false);
-
-  const metaDataRegistry = getChartMetadataRegistry();
-  const { useLegacyApi } = metaDataRegistry.get(vizType) ?? {};
-  const vizTypeNeedsDataset =
-    useLegacyApi && datasource.type !== DatasourceType.Table;
   // added boolean column to below show boolean so that the errors aren't overlapping
   const showAlertBanner =
     !chartAlert &&
     chartIsStale &&
-    !vizTypeNeedsDataset &&
     chart.chartStatus !== 'failed' &&
     ensureIsArray(chart.queriesResponse).length > 0;
 
   const updateQueryContext = useCallback(
     async function fetchChartData() {
-      if (slice && slice.query_context === null) {
+      if (slice && slice.query_context === null && slice.form_data) {
         const queryContext = await buildV1ChartDataPayload({
           formData: slice.form_data,
           force,
           resultFormat: 'json',
           resultType: 'full',
-          setDataMask: null,
-          ownState: null,
+          setDataMask: undefined,
+          ownState: undefined,
         });
 
         await SupersetClient.put({
@@ -196,6 +283,12 @@ const ExploreChartPanel = ({
           body: JSON.stringify({
             query_context: JSON.stringify(queryContext),
             query_context_generation: true,
+            // The chart state this context was built from: the server refuses
+            // the save if the chart changed since (for example, a version
+            // restore), so a context built from older settings is not stored.
+            ...(slice.changed_on && {
+              query_context_basis_changed_on: slice.changed_on,
+            }),
           }),
         });
       }
@@ -204,7 +297,28 @@ const ExploreChartPanel = ({
   );
 
   useEffect(() => {
-    updateQueryContext();
+    updateQueryContext().catch(async error => {
+      // Best-effort backfill; the chart renders either way. A 403 (no write
+      // access, or a managed chart) and a chart that changed after this
+      // context was built are expected, so they stay at debug. Any other 422
+      // means the context itself was rejected.
+      const message = 'Skipped background query context backfill';
+      const body =
+        error?.status === 422 && typeof error.clone === 'function'
+          ? await error
+              .clone()
+              .json()
+              .catch(() => undefined)
+          : undefined;
+      if (
+        error?.status === 403 ||
+        body?.reason === 'query_context_basis_changed'
+      ) {
+        logging.debug(message, error);
+      } else {
+        logging.warn(message, error);
+      }
+    });
   }, [updateQueryContext]);
 
   useEffect(() => {
@@ -216,17 +330,28 @@ const ExploreChartPanel = ({
   }, []);
 
   const refreshCachedQuery = useCallback(() => {
+    if (isQueryAllowed && !isQueryAllowed()) {
+      return;
+    }
     actions.setForceQuery(true);
     actions.postChartFormData(
-      formData,
+      chartFormData,
       true,
       timeout ?? 0,
       chart.id,
       undefined,
       ownState,
     );
-    actions.updateQueryFormData(formData, chart.id);
-  }, [actions, chart.id, formData, ownState, timeout]);
+    actions.updateQueryFormData(chartFormData, chart.id);
+  }, [actions, chart.id, chartFormData, isQueryAllowed, ownState, timeout]);
+
+  const nothingRendered = ensureIsArray(chart.queriesResponse).length === 0;
+  const chartShown = !(timeRangeFailed && nothingRendered);
+  const withTimeRangeAlert = useTimeRangeAlert({
+    failed: timeRangeFailed,
+    retrying: timeRangeRetrying,
+    onRetry: onTimeRangeRetry,
+  });
 
   const onCollapseChange = useCallback((isOpen: boolean) => {
     let splitSizes: PanelSizes;
@@ -242,47 +367,51 @@ const ExploreChartPanel = ({
     setShowSplit(isOpen);
   }, []);
 
-  const renderChart = useCallback(
-    () => (
-      <div
-        css={css`
-          min-height: 0;
-          flex: 1;
-          overflow: auto;
-        `}
-        ref={chartPanelRef}
-      >
-        {chartPanelWidth && chartPanelHeight && (
-          <ChartContainer
-            width={Math.floor(chartPanelWidth)}
-            height={chartPanelHeight}
-            ownState={ownState}
-            annotationData={chart.annotationData}
-            chartId={chart.id}
-            triggerRender={triggerRender}
-            force={force}
-            datasource={datasource}
-            errorMessage={errorMessage}
-            formData={formData}
-            latestQueryFormData={chart.latestQueryFormData}
-            onQuery={onQuery}
-            queriesResponse={chart.queriesResponse}
-            chartIsStale={chartIsStale}
-            setControlValue={actions.setControlValue}
-            timeout={timeout}
-            triggerQuery={chart.triggerQuery}
-            vizType={vizType}
-            {...(chart.chartAlert && { chartAlert: chart.chartAlert })}
-            {...(chart.chartStackTrace && {
-              chartStackTrace: chart.chartStackTrace,
-            })}
-            {...(chart.chartStatus && { chartStatus: chart.chartStatus })}
-          />
-        )}
-      </div>
-    ),
+  // Both are rebuilt by the parent along with form_data. Stable wrappers keep
+  // them from redrawing the chart, and always call the latest version.
+  const setChartControlValue = useEffectEvent((name: string, value: unknown) =>
+    actions.setControlValue(name, value, chart.id),
+  );
+  const handleQuery = useEffectEvent(() => onQuery?.());
+
+  // Everything the chart is drawn from. A control change re-renders this whole
+  // page, and the chart is the expensive part: the plugin transforms its data
+  // while rendering and redraws in an effect. A change that only redraws the
+  // chart (a display control, a query response, a resize) reaches it through a
+  // transition, so the control panel commits first and the chart re-renders at
+  // low priority, where a newer change can interrupt it.
+  // Wrapping the dispatches in startTransition would not do this: react-redux
+  // reads the store through useSyncExternalStore, which renders store updates
+  // synchronously even inside a transition. Moving the props through local
+  // state works for any store, because nothing under ChartContainer reads the
+  // chart state from the store itself.
+  const chartContainerProps = useMemo(
+    () => ({
+      sliceName,
+      width: chartPanelWidth,
+      height: chartPanelHeight,
+      ownState: mergedOwnState,
+      annotationData: chart.annotationData,
+      chartId: chart.id,
+      triggerRender,
+      force,
+      datasource,
+      errorMessage,
+      formData: chartFormData,
+      latestQueryFormData: chart.latestQueryFormData,
+      onQuery: handleQuery,
+      queriesResponse: chart.queriesResponse,
+      chartIsStale,
+      setControlValue: setChartControlValue,
+      timeout,
+      triggerQuery: chart.triggerQuery,
+      vizType,
+      onChartStateChange: handleChartStateChange,
+      chartAlert: chart.chartAlert || undefined,
+      chartStackTrace: chart.chartStackTrace || undefined,
+      chartStatus: chart.chartStatus || undefined,
+    }),
     [
-      actions.setControlValue,
       chart.annotationData,
       chart.chartAlert,
       chart.chartStackTrace,
@@ -293,19 +422,85 @@ const ExploreChartPanel = ({
       chart.triggerQuery,
       chartIsStale,
       chartPanelHeight,
-      chartPanelRef,
       chartPanelWidth,
       datasource,
       errorMessage,
+      chartFormData,
       force,
-      formData,
-      onQuery,
-      ownState,
+      handleChartStateChange,
+      handleQuery,
+      mergedOwnState,
+      setChartControlValue,
+      sliceName,
       timeout,
       triggerRender,
       vizType,
     ],
   );
+  const [renderedChartProps, setRenderedChartProps] =
+    useState(chartContainerProps);
+  const [isChartUpdatePending, startChartUpdate] = useTransition();
+  useLayoutEffect(() => {
+    if (chartContainerProps === renderedChartProps) {
+      return;
+    }
+    // A query starts from Chart's props, so a change that starts or settles
+    // one stays urgent: the query runs with the form data it was asked for,
+    // never with a later edit that a pending transition picked up. Entering
+    // the loading state stays urgent too, because the chart reports that its
+    // next response has rendered only after it has seen the loading state.
+    if (
+      chartContainerProps.triggerQuery ||
+      renderedChartProps.triggerQuery ||
+      (chartContainerProps.chartStatus === 'loading' &&
+        renderedChartProps.chartStatus !== 'loading')
+    ) {
+      setRenderedChartProps(chartContainerProps);
+    } else {
+      startChartUpdate(() => setRenderedChartProps(chartContainerProps));
+    }
+    // renderedChartProps is read, not reacted to: it only changes here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chartContainerProps]);
+
+  const renderChart = useCallback(() => {
+    const { width, height, ...rest } = renderedChartProps;
+    return (
+      <div
+        css={css`
+          min-height: 0;
+          flex: 1;
+          overflow: hidden;
+          opacity: ${isChartUpdatePending ? 0.6 : 1};
+          /* Dim the chart only when its update takes a noticeable time. */
+          transition: ${
+            isChartUpdatePending
+              ? `opacity ${theme.motionDurationMid} ${theme.motionDurationMid}`
+              : 'none'
+          };
+        `}
+        ref={chartPanelRef}
+        aria-busy={timeRangeBusy || isChartUpdatePending}
+        data-test="explore-chart-panel-body"
+      >
+        {timeRangeBusy &&
+          nothingRendered &&
+          chart.chartStatus !== 'loading' && <Loading />}
+        {chartShown && width && height && (
+          <ChartContainer {...rest} width={Math.floor(width)} height={height} />
+        )}
+      </div>
+    );
+  }, [
+    chart.chartStatus,
+    chartPanelRef,
+    chartShown,
+    isChartUpdatePending,
+    nothingRendered,
+    renderedChartProps,
+    theme.motionDurationMid,
+    timeRangeBusy,
+  ]);
 
   const panelBody = useMemo(
     () => (
@@ -316,93 +511,115 @@ const ExploreChartPanel = ({
           flex-direction: column;
           padding-top: ${theme.sizeUnit * 2}px;
         `}
-        ref={resizeObserverRef}
       >
-        {vizTypeNeedsDataset && (
-          <Alert
-            message={t('Chart type requires a dataset')}
-            type="error"
-            css={theme => css`
-              margin: 0 0 ${theme.sizeUnit * 4}px 0;
-            `}
-            description={
-              <>
-                {t(
-                  'This chart type is not supported when using an unsaved query as a chart source. ',
-                )}
-                <span
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setShowDatasetModal(true)}
-                  css={{ textDecoration: 'underline' }}
-                >
-                  {t('Create a dataset')}
-                </span>
-                {t(' to visualize your data.')}
-              </>
-            }
-          />
+        {vizType === 'pivot_table_v2' && (
+          <LegacyAggregationAlert sliceId={slice?.slice_id} />
         )}
-        {showAlertBanner && (
-          <ExploreAlert
-            title={
-              errorMessage
-                ? t('Required control values have been removed')
-                : t('Your chart is not up to date')
-            }
-            bodyText={
-              errorMessage ? (
-                getChartRequiredFieldsMissingMessage(false)
-              ) : (
-                <span>
-                  {t(
-                    'You updated the values in the control panel, but the chart was not updated automatically. Run the query by clicking on the "Update chart" button or',
-                  )}{' '}
-                  <span role="button" tabIndex={0} onClick={onQuery}>
-                    {t('click here')}
-                  </span>
-                  .
-                </span>
-              )
-            }
-            type="warning"
-            css={theme => css`
-              margin: 0 0 ${theme.sizeUnit * 4}px 0;
-            `}
-          />
+        {withTimeRangeAlert(
+          <>
+            {(timeRangeReason || showAlertBanner) && (
+              <ExploreAlert
+                title={
+                  timeRangeReason
+                    ? t('Time range not allowed')
+                    : errorMessage
+                      ? t('Required control values have been removed')
+                      : t('Your chart is not up to date')
+                }
+                bodyText={
+                  timeRangeReason ? (
+                    <span id={TIME_RANGE_REASON_ID}>{timeRangeReason}</span>
+                  ) : errorMessage ? (
+                    getChartRequiredFieldsMissingMessage(false)
+                  ) : (
+                    <span>
+                      {t(
+                        'You updated the values in the control panel, but the chart was not updated automatically. Run the query by clicking on the "Update chart" button or',
+                      )}{' '}
+                      <button
+                        type="button"
+                        onClick={onQuery}
+                        css={css`
+                          appearance: none;
+                          border: none;
+                          background: none;
+                          padding: 0;
+                          font: inherit;
+                          color: inherit;
+                          cursor: pointer;
+                        `}
+                      >
+                        {t('click here')}
+                      </button>
+                      .
+                    </span>
+                  )
+                }
+                primaryButtonText={
+                  timeRangeReason && onTimeRangeReasonRetry
+                    ? t('Retry')
+                    : undefined
+                }
+                primaryButtonAction={onTimeRangeReasonRetry}
+                primaryButtonLoading={timeRangeRetrying}
+                type="warning"
+                css={theme => css`
+                  margin: 0 0 ${theme.sizeUnit * 4}px 0;
+                `}
+              />
+            )}
+            <ChartHeaderExtension
+              chartId={chart.id}
+              queriesResponse={chart.queriesResponse}
+              sliceFormData={slice?.form_data ?? null}
+              queryFormData={formData}
+              lastRendered={chart.lastRendered}
+              latestQueryFormData={chart.latestQueryFormData}
+              chartUpdateEndTime={chart.chartUpdateEndTime ?? 0}
+              chartUpdateStartTime={chart.chartUpdateStartTime}
+              queryController={chart.queryController}
+              triggerQuery={chart.triggerQuery}
+            >
+              <ChartPills
+                chartUpdateStartTime={chart.chartUpdateStartTime}
+                chartUpdateEndTime={chart.chartUpdateEndTime ?? 0}
+                refreshCachedQuery={refreshCachedQuery}
+                rowLimit={formData?.row_limit ?? 0}
+                {...(chart.queriesResponse && {
+                  queriesResponse: chart.queriesResponse,
+                })}
+                {...(chart.chartStatus && { chartStatus: chart.chartStatus })}
+                hideRowCount={
+                  formData?.matrixify_enable === true &&
+                  ((formData?.matrixify_mode_rows !== undefined &&
+                    formData?.matrixify_mode_rows !== 'disabled') ||
+                    (formData?.matrixify_mode_columns !== undefined &&
+                      formData?.matrixify_mode_columns !== 'disabled'))
+                }
+                formData={formData}
+              />
+            </ChartHeaderExtension>
+          </>,
         )}
-        <ChartHeaderExtension
-          chartId={chart.id}
-          queriesResponse={chart.queriesResponse}
-          sliceFormData={slice?.form_data ?? null}
-          queryFormData={formData}
-          lastRendered={chart.lastRendered}
-          latestQueryFormData={chart.latestQueryFormData}
-          chartUpdateEndTime={chart.chartUpdateEndTime ?? 0}
-          chartUpdateStartTime={chart.chartUpdateStartTime}
-          queryController={chart.queryController}
-          triggerQuery={chart.triggerQuery}
-        >
-          <ChartPills
-            chartUpdateStartTime={chart.chartUpdateStartTime}
-            chartUpdateEndTime={chart.chartUpdateEndTime ?? 0}
-            refreshCachedQuery={refreshCachedQuery}
-            rowLimit={formData?.row_limit ?? 0}
-            {...(chart.queriesResponse && {
-              queriesResponse: chart.queriesResponse,
-            })}
-            {...(chart.chartStatus && { chartStatus: chart.chartStatus })}
-            hideRowCount={
-              formData?.matrixify_enable_vertical_layout === true ||
-              formData?.matrixify_enable_horizontal_layout === true
-            }
-          />
-        </ChartHeaderExtension>
         {renderChart()}
+        {!chart.chartStatus || chart.chartStatus !== 'loading' ? (
+          <div
+            css={css`
+              display: flex;
+              justify-content: flex-end;
+              padding-top: ${theme.sizeUnit * 2}px;
+            `}
+          >
+            <LastQueriedLabel
+              queriedDttm={chart.queriesResponse?.[0]?.queried_dttm ?? null}
+            />
+          </div>
+        ) : null}
       </div>
     ),
     [
-      resizeObserverRef,
+      vizType,
+      slice?.slice_id,
       showAlertBanner,
       errorMessage,
       onQuery,
@@ -412,9 +629,14 @@ const ExploreChartPanel = ({
       chart.chartUpdateEndTime,
       refreshCachedQuery,
       formData?.row_limit,
-      formData?.matrixify_enable_vertical_layout,
-      formData?.matrixify_enable_horizontal_layout,
+      formData?.matrixify_mode_rows,
+      formData?.matrixify_mode_columns,
       renderChart,
+      theme.sizeUnit,
+      timeRangeReason,
+      timeRangeRetrying,
+      onTimeRangeReasonRetry,
+      withTimeRangeAlert,
     ],
   );
 
@@ -445,7 +667,7 @@ const ExploreChartPanel = ({
     [gutterMargin],
   );
 
-  if (standalone) {
+  if (standalone === ExploreStandaloneMode.HideNav) {
     // dom manipulation hack to get rid of the bootstrap theme's body background
     const standaloneClass = 'background-transparent';
     const bodyClasses = document.body.className.split(' ');
@@ -453,8 +675,24 @@ const ExploreChartPanel = ({
       document.body.className += ` ${standaloneClass}`;
     }
     return (
-      <div id="app" data-test="standalone-app" ref={resizeObserverRef}>
-        {standaloneChartBody}
+      <div
+        id="app"
+        data-test="standalone-app"
+        css={css`
+          position: relative;
+          height: 100%;
+        `}
+      >
+        {showDownload && canDownload && (
+          <StandaloneDownloadControl
+            latestQueryFormData={chart.latestQueryFormData}
+            canDownload={canDownload}
+            slice={slice}
+            ownState={mergedOwnState}
+          />
+        )}
+
+        {withTimeRangeAlert(standaloneChartBody)}
       </div>
     );
   }
@@ -481,19 +719,10 @@ const ExploreChartPanel = ({
           errorMessage={errorMessage}
           setForceQuery={actions.setForceQuery}
           canDownload={canDownload}
+          queriesResponse={chart.queriesResponse}
+          dashboardId={samplesDashboardId}
         />
       </Split>
-      {showDatasetModal && (
-        <SaveDatasetModal
-          visible={showDatasetModal}
-          onHide={() => setShowDatasetModal(false)}
-          buttonTextOnSave={t('Save')}
-          buttonTextOnOverwrite={t('Overwrite')}
-          datasource={getDatasourceAsSaveableDataset(datasource)}
-          openWindow={false}
-          formData={formData}
-        />
-      )}
     </Styles>
   );
 };

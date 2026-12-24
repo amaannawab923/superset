@@ -26,28 +26,28 @@ from collections import defaultdict, deque
 from datetime import datetime
 from re import Pattern
 from textwrap import dedent
-from typing import Any, cast, Optional, TYPE_CHECKING
+from typing import Any, Callable, cast, Optional, TYPE_CHECKING
 from urllib import parse
 
 import pandas as pd
 from flask import current_app as app
 from flask_babel import gettext as __, lazy_gettext as _
-from packaging.version import Version
-from sqlalchemy import Column, literal_column, types
-from sqlalchemy.engine.base import Engine
+from packaging.version import InvalidVersion, Version
+from sqlalchemy import Column, literal_column, text, types
+from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.engine.result import Row as ResultRow
 from sqlalchemy.engine.url import URL
-from sqlalchemy.exc import NoSuchTableError
+from sqlalchemy.exc import NoResultFound, NoSuchTableError
 from sqlalchemy.sql.expression import ColumnClause, Select
 
 from superset import cache_manager, db, is_feature_enabled
 from superset.common.db_query_status import QueryStatus
 from superset.constants import TimeGrain
-from superset.db_engine_specs.base import BaseEngineSpec
+from superset.db_engine_specs.base import BaseEngineSpec, DatabaseCategory
 from superset.db_engine_specs.exceptions import SupersetDBAPIProgrammingError
 from superset.errors import SupersetErrorType
-from superset.exceptions import SupersetTemplateException
+from superset.exceptions import SupersetParseError, SupersetTemplateException
 from superset.models.sql_lab import Query
 from superset.models.sql_types.presto_sql_types import (
     Array,
@@ -59,6 +59,7 @@ from superset.models.sql_types.presto_sql_types import (
     TinyInteger,
 )
 from superset.result_set import destringify
+from superset.sql.parse import SQLScript, SQLStatement
 from superset.superset_typing import ResultSetColumnType
 from superset.utils import core as utils, json
 from superset.utils.core import GenericDataType
@@ -73,11 +74,14 @@ if TYPE_CHECKING:
 COLUMN_DOES_NOT_EXIST_REGEX = re.compile(
     "line (?P<location>.+?): .*Column '(?P<column_name>.+?)' cannot be resolved"
 )
-TABLE_DOES_NOT_EXIST_REGEX = re.compile(".*Table (?P<table_name>.+?) does not exist")
+TABLE_DOES_NOT_EXIST_REGEX = re.compile(
+    ".*Table '?(?P<table_name>.+?)'? does not exist"
+)
 SCHEMA_DOES_NOT_EXIST_REGEX = re.compile(
     "line (?P<location>.+?): .*Schema '(?P<schema_name>.+?)' does not exist"
 )
 CONNECTION_ACCESS_DENIED_REGEX = re.compile("Access Denied: Invalid credentials")
+CONNECTION_ACCESS_DENIED_401_REGEX = re.compile(r"Unexpected status code 401")
 CONNECTION_INVALID_HOSTNAME_REGEX = re.compile(
     r"Failed to establish a new connection: \[Errno 8\] nodename nor servname "
     "provided, or not known"
@@ -90,6 +94,9 @@ CONNECTION_PORT_CLOSED_REGEX = re.compile(
 )
 CONNECTION_UNKNOWN_DATABASE_ERROR = re.compile(
     r"line (?P<location>.+?): Catalog '(?P<catalog_name>.+?)' does not exist"
+)
+SEQUENCE_FUNCTION_LIMIT_EXCEEDED_REGEX = re.compile(
+    r"result of sequence function must not have more than \d+ entries"
 )
 
 logger = logging.getLogger(__name__)
@@ -163,8 +170,48 @@ class PrestoBaseEngineSpec(BaseEngineSpec, metaclass=ABCMeta):
     A base class that share common functions between Presto and Trino
     """
 
+    # The engine's default text comparison is binary, so a mirrored
+    # ``partition_col = T(v)`` agrees with the ``col = v`` it stands in for.
+    binary_string_comparison = True
     supports_dynamic_schema = True
     supports_catalog = supports_dynamic_catalog = supports_cross_catalog_queries = True
+
+    # Presto and Trino require OFFSET to appear before LIMIT in the SQL grammar.
+    # Superset normalizes compiled SQL accordingly so pagination works even when
+    # the connection resolves to a driver whose dialect emits the ANSI
+    # ``LIMIT ... OFFSET`` ordering (e.g. PyHive). See
+    # ``BaseEngineSpec.apply_offset_before_limit``.
+    offset_before_limit = True
+
+    encrypted_extra_sensitive_fields = {
+        "$.auth_params.password": "Password",
+        "$.auth_params.token": "JWT Token",
+        "$.connect_args.requests_kwargs.jwt": "JWT Token",
+    }
+    # Not set here: GROUPING SETS support is opted in per-concrete-engine
+    # (``PrestoEngineSpec``, ``TrinoEngineSpec``) rather than on this shared
+    # base, since Hive-family descendants (``HiveEngineSpec``, ``SparkEngineSpec``,
+    # ``DatabricksHiveEngineSpec``) have not been verified against this query
+    # pattern and should not silently inherit it.
+    # Presto/Trino don't reliably support IS true/false on computed boolean
+    # expressions (e.g. columns defined as `(expiration = 1) AS expiration`),
+    # which raises a query error. Use = true/false instead.
+    use_equality_for_boolean_filters = True
+
+    # Presto/Trino name an unaliased projection ``_col<zero-based position>``,
+    # a display-only name an outer query can't reference. Virtual dataset SQL
+    # gets those projections aliased with the same name before it is wrapped
+    # (see ``alias_unnamed_projections``). ``None`` turns that off.
+    unnamed_projection_prefix: str | None = "_col"
+
+    # Presto/Trino's coordinator sends query results as JSON, which has no
+    # literal for NaN/Infinity/-Infinity, so REAL/DOUBLE columns holding
+    # those values arrive as quoted strings. Coerce them back to real
+    # floats so numeric post-processing (e.g. a pivot's mean) doesn't choke
+    # on a string value.
+    column_type_mutators: dict[types.TypeEngine, Callable[[Any], Any]] = {
+        types.FLOAT: lambda val: float(val) if isinstance(val, str) else val
+    }
 
     column_type_mappings = (
         (
@@ -242,10 +289,12 @@ class PrestoBaseEngineSpec(BaseEngineSpec, metaclass=ABCMeta):
             Interval(),
             GenericDataType.TEMPORAL,
         ),
+        # Time of day only (``time``, ``time(3) with time zone``): no date part,
+        # so not a temporal column. ``^timestamp.*`` above claims TIMESTAMP first.
         (
             re.compile(r"^time.*", re.IGNORECASE),
             types.Time(),
-            GenericDataType.TEMPORAL,
+            GenericDataType.STRING,
         ),
         (re.compile(r"^array.*", re.IGNORECASE), Array(), GenericDataType.STRING),
         (re.compile(r"^map.*", re.IGNORECASE), Map(), GenericDataType.STRING),
@@ -262,6 +311,7 @@ class PrestoBaseEngineSpec(BaseEngineSpec, metaclass=ABCMeta):
         TimeGrain.FIVE_MINUTES: "date_trunc('minute', CAST({col} AS TIMESTAMP)) - interval '1' minute * (minute(CAST({col} AS TIMESTAMP)) % 5)",  # noqa: E501
         TimeGrain.TEN_MINUTES: "date_trunc('minute', CAST({col} AS TIMESTAMP)) - interval '1' minute * (minute(CAST({col} AS TIMESTAMP)) % 10)",  # noqa: E501
         TimeGrain.FIFTEEN_MINUTES: "date_trunc('minute', CAST({col} AS TIMESTAMP)) - interval '1' minute * (minute(CAST({col} AS TIMESTAMP)) % 15)",  # noqa: E501
+        TimeGrain.THIRTY_MINUTES: "date_trunc('minute', CAST({col} AS TIMESTAMP)) - interval '1' minute * (minute(CAST({col} AS TIMESTAMP)) % 30)",  # noqa: E501
         TimeGrain.HALF_HOUR: "date_trunc('minute', CAST({col} AS TIMESTAMP)) - interval '1' minute * (minute(CAST({col} AS TIMESTAMP)) % 30)",  # noqa: E501
         TimeGrain.HOUR: "date_trunc('hour', CAST({col} AS TIMESTAMP))",
         TimeGrain.SIX_HOURS: "date_trunc('hour', CAST({col} AS TIMESTAMP)) - interval '1' hour * (hour(CAST({col} AS TIMESTAMP)) % 6)",  # noqa: E501
@@ -275,6 +325,38 @@ class PrestoBaseEngineSpec(BaseEngineSpec, metaclass=ABCMeta):
         TimeGrain.WEEK_ENDING_SATURDAY: "date_trunc('week', CAST({col} AS TIMESTAMP) + interval '1' day) + interval '5' day",  # noqa
         TimeGrain.WEEK_ENDING_SUNDAY: "date_trunc('week', CAST({col} AS TIMESTAMP)) + interval '6' day",  # noqa
     }
+
+    @classmethod
+    def alias_unnamed_projections(cls, sql: str) -> str:
+        """
+        Alias each unaliased expression of the outermost SELECT as ``_col<N>``.
+
+        A virtual dataset saved from ``SELECT count(*) FROM t`` gets a column
+        named ``_col0``, the name the engine reported for ``count(*)``. Wrapped as
+        ``SELECT _col0 FROM (SELECT count(*) FROM t) AS virtual_table`` that
+        fails with COLUMN_NOT_FOUND, because the name only exists for display.
+        Aliasing ``count(*) AS _col0`` keeps the same column name and makes it
+        resolvable, so existing datasets work without being edited.
+
+        The aliases are inserted into the SQL as written, not by re-rendering it.
+        The SQL is returned unchanged when nothing needs an alias, when it isn't
+        a single statement or can't be parsed, when the select list has a star,
+        or when the query already uses a ``_col<N>`` name.
+        """
+        if not cls.unnamed_projection_prefix:
+            return sql
+
+        try:
+            script = SQLScript(sql, engine=cls.engine)
+        except SupersetParseError:
+            return sql
+        if len(script.statements) != 1:
+            return sql
+
+        statement = script.statements[0]
+        if not isinstance(statement, SQLStatement):
+            return sql
+        return statement.alias_unnamed_projections(sql, cls.unnamed_projection_prefix)
 
     @classmethod
     def convert_dttm(
@@ -303,6 +385,22 @@ class PrestoBaseEngineSpec(BaseEngineSpec, metaclass=ABCMeta):
         return "from_unixtime({col})"
 
     @classmethod
+    def epoch_ms_to_dttm(cls) -> str:
+        # ``{col}/1000`` is integer division for integer columns, which drops
+        # the milliseconds and truncates toward zero, rounding pre-1970 values
+        # up into the next second. ``from_unixtime`` takes a DOUBLE, which
+        # holds every millisecond epoch in the TIMESTAMP range exactly enough.
+        return "from_unixtime(CAST(({col}) AS DOUBLE) / 1000)"
+
+    @classmethod
+    def epoch_us_to_dttm(cls) -> str:
+        # Floor to whole milliseconds in DECIMAL first: a microsecond epoch
+        # cast straight to DOUBLE loses precision past 2**53 and rounds
+        # 9999-12-31 23:59:59.999999 up into year 10000. TIMESTAMP(3) keeps
+        # milliseconds only, so nothing finer is lost.
+        return "from_unixtime(floor(CAST(({col}) AS DECIMAL(38, 3)) / 1000) / 1000)"
+
+    @classmethod
     def get_default_catalog(cls, database: Database) -> str | None:
         """
         Return the default catalog.
@@ -321,7 +419,8 @@ class PrestoBaseEngineSpec(BaseEngineSpec, metaclass=ABCMeta):
         """
         Get all catalogs.
         """
-        return {catalog for (catalog,) in inspector.bind.execute("SHOW CATALOGS")}
+        with inspector.engine.connect() as conn:
+            return {catalog for (catalog,) in conn.execute(text("SHOW CATALOGS"))}
 
     @classmethod
     def adjust_engine_params(
@@ -364,6 +463,9 @@ class PrestoBaseEngineSpec(BaseEngineSpec, metaclass=ABCMeta):
             presto://localhost:8080/hive[/default]
 
         """
+        if not sqlalchemy_uri.database:
+            return None
+
         database = sqlalchemy_uri.database.strip("/")
 
         if "/" not in database:
@@ -412,9 +514,11 @@ class PrestoBaseEngineSpec(BaseEngineSpec, metaclass=ABCMeta):
         """
 
         def humanize(value: Any, suffix: str) -> str:
+            if value is None:
+                return ""
             try:
                 value = int(value)
-            except ValueError:
+            except (TypeError, ValueError):
                 return str(value)
 
             prefixes = ["K", "M", "G", "T", "P", "E", "Z", "Y"]
@@ -454,7 +558,20 @@ class PrestoBaseEngineSpec(BaseEngineSpec, metaclass=ABCMeta):
         :param database: The database to get functions for
         :return: A list of function names useable in the database
         """
-        return database.get_df("SHOW FUNCTIONS")["Function"].tolist()
+        df = database.get_df("SHOW FUNCTIONS")
+        if "Function" in df:
+            return df["Function"].tolist()
+
+        columns = df.columns.values.tolist()
+        logger.error(
+            "Payload from `SHOW FUNCTIONS` has the incorrect format. "
+            "Expected column `Function`, found: %s.",
+            ", ".join(str(column) for column in columns),
+        )
+        # if the results have a single column, use that
+        if len(columns) == 1:
+            return df[columns[0]].tolist()
+        return []
 
     @classmethod
     def _partition_query(  # pylint: disable=too-many-arguments,too-many-locals,unused-argument
@@ -486,30 +603,43 @@ class PrestoBaseEngineSpec(BaseEngineSpec, metaclass=ABCMeta):
         if order_by:
             l = []  # noqa: E741
             for field, desc in order_by:
-                l.append(field + " DESC" if desc else "")
+                l.append(field + (" DESC" if desc else ""))
             order_by_clause = "ORDER BY " + ", ".join(l)
 
         where_clause = ""
         if filters:
             l = []  # noqa: E741
             for field, value in filters.items():
-                l.append(f"{field} = '{value}'")
+                # Escape single quotes so a ``'`` in the caller-supplied value
+                # cannot break out of the SQL string literal. See #41869.
+                escaped_value: str = str(value).replace("'", "''")
+                l.append(f"{field} = '{escaped_value}'")
             where_clause = "WHERE " + " AND ".join(l)
+
+        # Quote both parts, escaping embedded double quotes by doubling
+        # them: a dot or quote inside a part (``"my.table"`` as named in a
+        # partition macro) belongs to that identifier, and interpolating it
+        # raw would read as extra qualifiers or close the identifier early.
+        def quote_identifier(name: str) -> str:
+            return '"' + name.replace('"', '""') + '"'
+
+        quoted_schema = quote_identifier(table.schema) if table.schema else None
 
         # Partition select syntax changed in v0.199, so check here.
         # Default to the new syntax if version is unset.
         presto_version = database.get_extra().get("version")
 
         if presto_version and Version(presto_version) < Version("0.199"):
+            quoted_table = quote_identifier(table.table)
             full_table_name = (
-                f"{table.schema}.{table.table}" if table.schema else table.table
+                f"{quoted_schema}.{quoted_table}" if quoted_schema else quoted_table
             )
             partition_select_clause = f"SHOW PARTITIONS FROM {full_table_name}"
         else:
-            system_table_name = f'"{table.table}$partitions"'
+            system_table_name = quote_identifier(f"{table.table}$partitions")
             full_table_name = (
-                f"{table.schema}.{system_table_name}"
-                if table.schema
+                f"{quoted_schema}.{system_table_name}"
+                if quoted_schema
                 else system_table_name
             )
             partition_select_clause = f"SELECT * FROM {full_table_name}"  # noqa: S608
@@ -631,6 +761,7 @@ class PrestoBaseEngineSpec(BaseEngineSpec, metaclass=ABCMeta):
         cls,
         database: Database,
         table: Table,
+        indexes: list[dict[str, Any]] | None = None,
         **kwargs: Any,
     ) -> Any:
         """Returns the latest (max) partition value for a table
@@ -655,11 +786,19 @@ class PrestoBaseEngineSpec(BaseEngineSpec, metaclass=ABCMeta):
         >>> latest_sub_partition('sub_partition_table', event_type='click')
         '2018-01-01'
         """
-        indexes = database.get_indexes(table)
+        if indexes is None:
+            indexes = database.get_indexes(table)
+
+        if not indexes:
+            raise SupersetTemplateException(
+                f"Error getting partition for {table}. "
+                "Verify that this table has a partition."
+            )
+
         part_fields = indexes[0]["column_names"]
-        for k in kwargs.keys():  # pylint: disable=consider-iterating-dictionary
-            if k not in k in part_fields:  # pylint: disable=comparison-with-itself
-                msg = f"Field [{k}] is not part of the portioning key"
+        for k in kwargs:
+            if k not in part_fields:
+                msg: str = f"Field [{k}] is not part of the partitioning key"
                 raise SupersetTemplateException(msg)
         if len(kwargs.keys()) != len(part_fields) - 1:
             # pylint: disable=consider-using-f-string
@@ -698,7 +837,8 @@ class PrestoBaseEngineSpec(BaseEngineSpec, metaclass=ABCMeta):
         :return: list of column objects
         """
         full_table_name = cls.quote_table(table, inspector.engine.dialect)
-        return inspector.bind.execute(f"SHOW COLUMNS FROM {full_table_name}").fetchall()
+        with inspector.engine.connect() as conn:
+            return conn.execute(text(f"SHOW COLUMNS FROM {full_table_name}")).fetchall()
 
     @classmethod
     def _create_column_info(
@@ -895,6 +1035,48 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
     engine = "presto"
     engine_name = "Presto"
     allows_alias_to_source_column = False
+    supports_grouping_sets = True
+
+    metadata = {
+        "description": "Presto is a distributed SQL query engine for big data.",
+        "logo": "presto-og.png",
+        "homepage_url": "https://prestodb.io/",
+        "categories": [DatabaseCategory.QUERY_ENGINES, DatabaseCategory.OPEN_SOURCE],
+        "pypi_packages": ["pyhive"],
+        "install_instructions": 'pip install "apache-superset[presto]"',
+        "version_requirements": (
+            "PyHive 0.7.0 or later is required for SQLAlchemy 2. "
+            "PyHive 0.6.5 imports the removed sqlalchemy.databases module."
+        ),
+        "connection_string": "presto://{hostname}:{port}/{database}",
+        "default_port": 8080,
+        "parameters": {
+            "hostname": "Presto coordinator hostname",
+            "port": "Presto coordinator port (default 8080)",
+            "database": "Catalog name",
+        },
+        "drivers": [
+            {
+                "name": "PyHive",
+                "pypi_package": "pyhive",
+                "connection_string": "presto://{hostname}:{port}/{database}",
+                "is_recommended": True,
+            },
+        ],
+    }
+
+    @classmethod
+    def convert_dttm(
+        cls, target_type: str, dttm: datetime, db_extra: dict[str, Any] | None = None
+    ) -> str | None:
+        sqla_type = cls.get_sqla_column_type(target_type)
+
+        if isinstance(sqla_type, types.Date):
+            return f"DATE '{dttm.date().isoformat()}'"
+        if isinstance(sqla_type, types.TIMESTAMP):
+            return f"""TIMESTAMP '{dttm.isoformat(timespec="milliseconds", sep=" ")}'"""
+
+        return None
 
     custom_errors: dict[Pattern[str], tuple[str, SupersetErrorType, dict[str, Any]]] = {
         COLUMN_DOES_NOT_EXIST_REGEX: (
@@ -926,6 +1108,11 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
             SupersetErrorType.CONNECTION_ACCESS_DENIED_ERROR,
             {},
         ),
+        CONNECTION_ACCESS_DENIED_401_REGEX: (
+            __("Unexpected HTTP 401 response. Check your credentials."),
+            SupersetErrorType.CONNECTION_ACCESS_DENIED_ERROR,
+            {"invalid_credentials": True},
+        ),
         CONNECTION_INVALID_HOSTNAME_REGEX: (
             __('The hostname "%(hostname)s" cannot be resolved.'),
             SupersetErrorType.CONNECTION_INVALID_HOSTNAME_ERROR,
@@ -949,12 +1136,26 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
             SupersetErrorType.CONNECTION_UNKNOWN_DATABASE_ERROR,
             {},
         ),
+        SEQUENCE_FUNCTION_LIMIT_EXCEEDED_REGEX: (
+            _(
+                "The query used a function (e.g. sequence()) that generated more "
+                "entries than the engine allows. Reduce the range or step size."
+            ),
+            SupersetErrorType.GENERIC_DB_ENGINE_ERROR,
+            {},
+        ),
     }
 
     @classmethod
     def get_allow_cost_estimate(cls, extra: dict[str, Any]) -> bool:
         version = extra.get("version")
-        return version is not None and Version(version) >= Version("0.319")
+        if version is None:
+            return False
+        try:
+            return Version(version) >= Version("0.319")
+        except (InvalidVersion, TypeError):
+            logger.warning("Unable to parse Presto version %r", version)
+            return False
 
     @classmethod
     def impersonate_user(
@@ -992,7 +1193,7 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
 
         Note that PyHive's Hive and Presto SQLAlchemy dialects do not adhere to the
         specification where the `get_table_names` method returns both real tables and
-        views. Futhermore the dialects wrongfully infer the request as schema agnostic
+        views. Furthermore the dialects wrongfully infer the request as schema agnostic
         when the schema is omitted.
 
         :param database: The database to inspect
@@ -1019,7 +1220,7 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
         schema is used, however some dialects infer the request as schema agnostic.
 
         Note that PyHive's Presto SQLAlchemy dialect does not adhere to the
-        specification as the `get_view_names` method is not defined. Futhermore the
+        specification as the `get_view_names` method is not defined. Furthermore the
         dialect wrongfully infers the request as schema agnostic when the schema is
         omitted.
 
@@ -1100,7 +1301,7 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
         cls,
         database: Database,
         table: Table,
-        engine: Engine,
+        dialect: Dialect,
         limit: int = 100,
         show_cols: bool = False,
         indent: bool = True,
@@ -1124,7 +1325,7 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
         return super().select_star(
             database,
             table,
-            engine,
+            dialect,
             limit,
             show_cols,
             indent,
@@ -1168,6 +1369,7 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
         all_columns: list[ResultSetColumnType] = []
         expanded_columns = []
         current_array_level = None
+        unnested_rows: dict[int, int] = defaultdict(int)
         while to_process:
             column, level = to_process.popleft()
             if column["column_name"] not in [
@@ -1181,7 +1383,7 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
             # added by the first. every time we change a level in the nested arrays
             # we reinitialize this.
             if level != current_array_level:
-                unnested_rows: dict[int, int] = defaultdict(int)
+                unnested_rows = defaultdict(int)
                 current_array_level = level
 
             name = column["column_name"]
@@ -1193,12 +1395,18 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
                 to_process.append((get_children(column)[0], level + 1))
 
                 # unnest array objects data into new rows
+                malformed = 0
                 i = 0
                 while i < len(data):
                     row = data[i]
                     values = row.get(name)
                     if isinstance(values, str):
-                        row[name] = values = destringify(values)
+                        try:
+                            row[name] = values = destringify(values)
+                        except ValueError:
+                            # leave a cell that isn't valid JSON as it is
+                            malformed += 1
+                            values = None
                     if values:
                         # how many extra rows we need to unnest the data?
                         extra_rows = len(values) - 1
@@ -1221,6 +1429,13 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
 
                     i += 1
 
+                if malformed:
+                    logger.warning(
+                        "Unable to parse %d ARRAY value(s) in column %s",
+                        malformed,
+                        name,
+                    )
+
             if column["type"] and column["type"].startswith("ROW("):
                 # expand columns; we append them to the left so they are added
                 # immediately after the parent
@@ -1229,13 +1444,27 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
                 expanded_columns.extend(expanded)
 
                 # expand row objects into new columns
+                malformed = 0
                 for row in data:
                     values = row.get(name) or []
                     if isinstance(values, str):
-                        values = cast(Optional[list[Any]], destringify(values))
-                        row[name] = values
+                        try:
+                            values = cast(Optional[list[Any]], destringify(values))
+                        except ValueError:
+                            # leave a cell that isn't valid JSON as it is
+                            malformed += 1
+                            values = None
+                        else:
+                            row[name] = values
                     for value, col in zip(values or [], expanded, strict=False):
                         row[col["column_name"]] = value
+
+                if malformed:
+                    logger.warning(
+                        "Unable to parse %d ROW value(s) in column %s",
+                        malformed,
+                        name,
+                    )
 
         data = [
             {k["column_name"]: row.get(k["column_name"], "") for k in all_columns}
@@ -1339,7 +1568,16 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
             # Update the object and wait for the kill signal.
             stats = polled.get("stats", {})
 
-            query = db.session.query(type(query)).filter_by(id=query_id).one()
+            try:
+                query = db.session.query(type(query)).filter_by(id=query_id).one()
+            except NoResultFound:
+                # Removing a running query from SQL Lab stops it, then deletes
+                # the row. If the delete lands first, the missing row is the
+                # only stop signal left. Raise rather than leave the loop, so
+                # the run always ends through ``_execute_query``'s handler,
+                # which treats the missing row as a stop.
+                cursor.cancel()
+                raise
             if query.status in [QueryStatus.STOPPED, QueryStatus.TIMED_OUT]:
                 cursor.cancel()
                 break
@@ -1351,8 +1589,8 @@ class PrestoEngineSpec(PrestoBaseEngineSpec):
                 if state == "FINISHED":
                     break
 
-                completed_splits = float(stats.get("completedSplits"))
-                total_splits = float(stats.get("totalSplits"))
+                completed_splits = float(stats.get("completedSplits") or 0)
+                total_splits = float(stats.get("totalSplits") or 0)
                 if total_splits and completed_splits:
                     progress = 100 * (completed_splits / total_splits)
                     logger.info(

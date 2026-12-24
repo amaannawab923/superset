@@ -19,6 +19,14 @@
 import { render, screen, userEvent, waitFor } from '@superset-ui/core/spec';
 import { TableView, TableViewProps } from '.';
 
+// Mock window.scrollTo to prevent jsdom "Not implemented" errors
+beforeAll(() => {
+  window.scrollTo = jest.fn();
+});
+afterAll(() => {
+  jest.restoreAllMocks();
+});
+
 const mockedProps: TableViewProps = {
   columns: [
     {
@@ -80,9 +88,11 @@ test('should render the cells', () => {
 test('should render the pagination', () => {
   render(<TableView {...mockedProps} />);
   expect(screen.getByRole('list')).toBeInTheDocument();
-  expect(screen.getAllByRole('button')).toHaveLength(2);
-  expect(screen.getByTitle('Previous Page')).toBeInTheDocument();
-  expect(screen.getByTitle('Next Page')).toBeInTheDocument();
+  expect(screen.getAllByRole('button')).toHaveLength(4);
+  expect(
+    screen.getByRole('button', { name: 'Previous Page' }),
+  ).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Next Page' })).toBeInTheDocument();
 });
 
 test('should show the row count by default', () => {
@@ -125,27 +135,25 @@ test('should change page when pagination is clicked', async () => {
   expect(screen.getByText('Emily')).toBeInTheDocument();
   expect(screen.queryByText('Kate')).not.toBeInTheDocument();
 
-  const page2 = screen.getByRole('listitem', { name: '2' });
-  await userEvent.click(page2);
+  await userEvent.click(screen.getByRole('button', { name: 'Next Page' }));
 
   await waitFor(() => {
-    expect(screen.getAllByRole('cell')).toHaveLength(3);
-    expect(screen.getByText('321')).toBeInTheDocument();
-    expect(screen.getByText('10')).toBeInTheDocument();
     expect(screen.getByText('Kate')).toBeInTheDocument();
-    expect(screen.queryByText('Emily')).not.toBeInTheDocument();
   });
+  expect(screen.getAllByRole('cell')).toHaveLength(3);
+  expect(screen.getByText('321')).toBeInTheDocument();
+  expect(screen.getByText('10')).toBeInTheDocument();
+  expect(screen.queryByText('Emily')).not.toBeInTheDocument();
 
-  const page1 = screen.getByRole('listitem', { name: '1' });
-  await userEvent.click(page1);
+  await userEvent.click(screen.getByRole('button', { name: 'Previous Page' }));
 
   await waitFor(() => {
-    expect(screen.getAllByRole('cell')).toHaveLength(3);
-    expect(screen.getByText('123')).toBeInTheDocument();
-    expect(screen.getByText('27')).toBeInTheDocument();
     expect(screen.getByText('Emily')).toBeInTheDocument();
-    expect(screen.queryByText('Kate')).not.toBeInTheDocument();
   });
+  expect(screen.getAllByRole('cell')).toHaveLength(3);
+  expect(screen.getByText('123')).toBeInTheDocument();
+  expect(screen.getByText('27')).toBeInTheDocument();
+  expect(screen.queryByText('Kate')).not.toBeInTheDocument();
 });
 
 test('should sort by age', async () => {
@@ -239,9 +247,7 @@ test('should handle server-side pagination', async () => {
   };
   render(<TableView {...serverPaginationProps} />);
 
-  // Click next page
-  const page2 = screen.getByRole('listitem', { name: '2' });
-  await userEvent.click(page2);
+  await userEvent.click(screen.getByRole('button', { name: 'Next Page' }));
 
   await waitFor(() => {
     expect(onServerPagination).toHaveBeenCalledWith({
@@ -259,7 +265,6 @@ test('should handle server-side sorting', async () => {
   };
   render(<TableView {...serverPaginationProps} />);
 
-  // Click on sortable column
   await userEvent.click(screen.getAllByTestId('sort-header')[0]);
 
   await waitFor(() => {
@@ -301,9 +306,7 @@ test('should scroll to top when scrollTopOnPagination is true', async () => {
   };
   render(<TableView {...scrollProps} />);
 
-  // Click next page
-  const page2 = screen.getByRole('listitem', { name: '2' });
-  await userEvent.click(page2);
+  await userEvent.click(screen.getByRole('button', { name: 'Next Page' }));
 
   await waitFor(() => {
     expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
@@ -324,9 +327,7 @@ test('should NOT scroll to top when scrollTopOnPagination is false', async () =>
   };
   render(<TableView {...scrollProps} />);
 
-  // Click next page
-  const page2 = screen.getByRole('listitem', { name: '2' });
-  await userEvent.click(page2);
+  await userEvent.click(screen.getByRole('button', { name: 'Next Page' }));
 
   await waitFor(() => {
     expect(screen.getByText('321')).toBeInTheDocument();
@@ -369,4 +370,53 @@ test('should handle large datasets with pagination', () => {
   // Should show pagination with correct page count
   expect(screen.getByRole('list')).toBeInTheDocument();
   expect(screen.getByText('1-10 of 100')).toBeInTheDocument();
+});
+
+test('should reset to first page when data reduces below current page', async () => {
+  // Start with 30 items, 10 per page = 3 pages
+  const initialData = Array.from({ length: 30 }, (_, i) => ({
+    id: i,
+    age: 20 + i,
+    name: `Person ${i}`,
+  }));
+
+  const props = {
+    ...mockedProps,
+    data: initialData,
+    pageSize: 10,
+  };
+
+  const { rerender } = render(<TableView {...props} />);
+
+  // Navigate to page 3 (last page)
+  const page3 = screen.getByRole('button', { name: 'Page 3' });
+  await userEvent.click(page3);
+
+  await waitFor(() => {
+    expect(screen.getByText('21-30 of 30')).toBeInTheDocument();
+  });
+
+  // Reduce data to only 5 items (fewer than current page would show)
+  const reducedData = initialData.slice(0, 5);
+  rerender(<TableView {...props} data={reducedData} />);
+
+  // Should reset to page 1 since page 3 no longer exists
+  await waitFor(() => {
+    expect(screen.getByText('1-5 of 5')).toBeInTheDocument();
+  });
+});
+
+test('keeps the auto layout and content-width scroll of a generic table', () => {
+  render(<TableView {...mockedProps} />);
+  const table = screen.getByRole('table');
+  // List view column sizing is opt-in; TableView keeps the browser's auto
+  // layout, scrolls at its content width and sets no column widths.
+  expect(table.style.tableLayout).toBe('auto');
+  expect(table.style.width).toBe('max-content');
+  expect(
+    Array.from(table.querySelectorAll('colgroup col')).filter(
+      col => (col as HTMLElement).style.width,
+    ),
+  ).toHaveLength(0);
+  expect(table.querySelectorAll('.ant-table-cell-fix-start')).toHaveLength(0);
 });

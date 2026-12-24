@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { css, styled, SupersetTheme } from '@apache-superset/core/ui';
+import { css, styled, SupersetTheme } from '@apache-superset/core/theme';
 import { Button, JsonEditor } from '@superset-ui/core/components';
 
 const CTAS_CVAS_SCHEMA_FORM_HEIGHT = 108;
@@ -60,23 +60,18 @@ export const StyledFormHeader = styled.header`
     margin: 0;
   }
 
-  h4 {
+  /* Doubled to win over antd's h4.ant-typography. */
+  && h4 {
     color: ${({ theme }) => theme.colorText};
     font-size: ${({ theme }) => theme.fontSizeLG}px;
     margin: 0;
-    padding: 0;
-    line-height: ${({ theme }) => theme.sizeUnit * 8}px;
+    padding: ${({ theme }) => theme.sizeUnit}px 0;
+    line-height: ${({ theme }) => theme.sizeUnit * 6}px;
+    text-wrap: balance;
   }
 
-  .select-db {
-    padding-bottom: ${({ theme }) => theme.sizeUnit * 2}px;
-    .helper {
-      margin: 0;
-    }
-
-    h4 {
-      margin: 0 0 ${({ theme }) => theme.sizeUnit * 4}px;
-    }
+  .select-db .helper {
+    margin: 0;
   }
 `;
 
@@ -120,7 +115,7 @@ export const formScrollableStyles = (theme: SupersetTheme) => css`
 
 export const antDModalStyles = (theme: SupersetTheme) => css`
   .ant-select-dropdown {
-    height: ${theme.sizeUnit * 40}px;
+    max-height: ${theme.sizeUnit * 40}px;
   }
 
   .ant-modal-header {
@@ -132,8 +127,9 @@ export const antDModalStyles = (theme: SupersetTheme) => css`
     opacity: 1;
   }
 
+  /* The body fits its content up to the old fixed height, then scrolls. */
   .ant-modal-body {
-    height: ${theme.sizeUnit * MODAL_BODY_HEIGHT}px;
+    max-height: ${theme.sizeUnit * MODAL_BODY_HEIGHT}px;
   }
 
   .ant-modal-footer {
@@ -158,7 +154,7 @@ export const antDErrorAlertStyles = (theme: SupersetTheme) => css`
 export const antdWarningAlertStyles = (theme: SupersetTheme) => css`
   margin: ${theme.sizeUnit * 4}px 0;
 
-  .ant-alert-message {
+  .ant-alert-title {
     margin: 0;
   }
 `;
@@ -205,17 +201,33 @@ export const formStyles = (theme: SupersetTheme) => css`
     font-size: ${theme.fontSizeSM}px;
     margin-top: ${theme.sizeUnit * 1.5}px;
   }
-  .ant-tabs-content-holder {
+  .ant-tabs-body-holder {
     overflow: auto;
     max-height: 480px;
   }
 `;
 
 export const validatedFormStyles = (theme: SupersetTheme) => css`
-  label {
+  label:not(.ant-radio-button-wrapper) {
     color: ${theme.colorText};
     font-size: ${theme.fontSizeSM}px;
     margin-bottom: 0;
+  }
+
+  /* One 16px rhythm between fields. */
+  .ant-flex:has(> label) {
+    min-height: ${theme.sizeUnit * 5}px;
+  }
+  .ant-flex > label {
+    line-height: ${theme.sizeUnit * 5}px;
+  }
+  .ant-form-item-control-input-content > .ant-input,
+  .ant-form-item-control-input-content > .ant-input-affix-wrapper,
+  .ant-form-item-control-input-content > textarea {
+    margin-bottom: ${theme.sizeUnit}px;
+  }
+  .ant-form-item-control-input-content > br {
+    display: none;
   }
 `;
 
@@ -293,10 +305,17 @@ export const StyledInputContainer = styled.div`
   `}
 `;
 
+// Named-reference type annotation: TypeScript 6.0 declaration emit (TS2883)
+// won't let us leak react-ace's IAceOptions/ICommand/IEditorProps/IMarker
+// through the inferred type because they live in @superset-ui/core's nested
+// node_modules and aren't portable. Aliasing to `typeof JsonEditor` emits a
+// named reference in the .d.ts instead of the expanded structural type.
+// The styled-components and ForwardRefExoticComponent shapes don't overlap
+// structurally, so we bounce through `unknown` to widen the cast.
 export const StyledJsonEditor = styled(JsonEditor)`
   flex: 1 1 auto;
   /* Border is already applied by AceEditor itself */
-`;
+` as unknown as typeof JsonEditor;
 
 export const StyledExpandableForm = styled.div`
   padding-top: ${({ theme }) => theme.sizeUnit}px;
@@ -376,7 +395,28 @@ export const EditHeaderSubtitle = styled.div`
   font-weight: ${({ theme }) => theme.fontWeightStrong};
 `;
 
+export const CredentialInfoFormTextArea = (theme: SupersetTheme) => css`
+  height: 100px;
+  width: 100%;
+  border: 1px solid ${theme.colorBorder};
+  border-radius: ${theme.borderRadius}px;
+  resize: vertical;
+  padding: ${theme.sizeUnit * 1.5}px ${theme.sizeUnit * 2}px;
+  &::placeholder {
+    color: ${theme.colorTextPlaceholder};
+  }
+`;
+
 export const CredentialInfoForm = styled.div`
+  margin-top: ${({ theme }) => theme.sizeUnit * 4}px;
+
+  /* Match the label-to-input spacing used by LabeledErrorBoundInput's
+     StyledInput so the bare <FormLabel>+<Select> pairs in this form look
+     consistent with the surrounding Display name / Service Account inputs. */
+  .ant-select {
+    margin: ${({ theme }) => `${theme.sizeUnit}px 0 ${theme.sizeUnit * 2}px`};
+  }
+
   .catalog-type-select {
     margin: 0 0 20px;
   }
@@ -397,19 +437,6 @@ export const CredentialInfoForm = styled.div`
     margin: ${({ theme }) => theme.sizeUnit * 4}px 0;
     display: flex;
     flex-direction: column;
-}
-  }
-  .input-form {
-    height: 100px;
-    width: 100%;
-    border: 1px solid ${({ theme }) => theme.colorBorder};
-    border-radius: ${({ theme }) => theme.borderRadius}px;
-    resize: vertical;
-    padding: ${({ theme }) => theme.sizeUnit * 1.5}px
-      ${({ theme }) => theme.sizeUnit * 2}px;
-    &::placeholder {
-      color: ${({ theme }) => theme.colorTextPlaceholder};
-    }
   }
 
   .input-container {
@@ -426,7 +453,8 @@ export const CredentialInfoForm = styled.div`
       width: fit-content;
     }
 
-    .credentials-uploaded-btn, .credentials-uploaded-remove {
+    .credentials-uploaded-btn,
+    .credentials-uploaded-remove {
       flex: 0 0 auto;
     }
 
@@ -434,7 +462,8 @@ export const CredentialInfoForm = styled.div`
     .input-upload {
       display: none !important;
     }
-  }`;
+  }
+`;
 
 export const SelectDatabaseStyles = styled.div`
   .preferred {
@@ -466,6 +495,22 @@ export const SelectDatabaseStyles = styled.div`
 
   .label-available-select {
     font-size: ${({ theme }) => theme.fontSizeSM}px;
+  }
+
+  /* One picker for databases and semantic layers: section headings lead,
+     and each section's "Or choose from all" label sits below them. */
+  &.shared-picker {
+    .connection-section {
+      font-size: ${({ theme }) => theme.fontSizeLG}px;
+      font-weight: ${({ theme }) => theme.fontWeightStrong};
+      margin: ${({ theme }) => theme.sizeUnit * 4}px
+        ${({ theme }) => theme.sizeUnit * 4}px 0;
+    }
+
+    .available .available-label {
+      font-size: ${({ theme }) => theme.fontSize}px;
+      margin: 0 0 ${({ theme }) => theme.sizeUnit * 2}px;
+    }
   }
 `;
 
@@ -518,11 +563,7 @@ export const StyledCatalogTable = styled.div`
 
 export const StyledUploadWrapper = styled.div`
   margin: ${({ theme }) => theme.sizeUnit * 4}px;
-  .ant-progress-inner {
-    display: none;
-  }
-
-  .ant-upload-list-item-card-actions {
+  .ant-progress-rail {
     display: none;
   }
 `;

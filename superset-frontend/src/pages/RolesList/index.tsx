@@ -17,8 +17,9 @@
  * under the License.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { t, SupersetClient } from '@superset-ui/core';
+import { useCallback, useMemo, useState } from 'react';
+import { t } from '@apache-superset/core/translation';
+import { SupersetClient } from '@superset-ui/core';
 import { useListViewResource } from 'src/views/CRUD/hooks';
 import RoleListAddModal from 'src/features/roles/RoleListAddModal';
 import RoleListEditModal from 'src/features/roles/RoleListEditModal';
@@ -28,19 +29,22 @@ import SubMenu, { SubMenuProps } from 'src/features/home/SubMenu';
 import { ConfirmStatusChange, DeleteModal } from '@superset-ui/core/components';
 import {
   ListView,
+  type ListViewColumn,
   ListViewFilterOperator as FilterOperator,
   ListViewActionsBar,
   type ListViewProps,
   type ListViewActionProps,
   type ListViewFilters,
 } from 'src/components';
-import { FormattedPermission, UserObject } from 'src/features/roles/types';
+import { UserObject } from 'src/features/roles/types';
 import { isUserAdmin } from 'src/dashboard/util/permissionUtils';
 import { Icons } from '@superset-ui/core/components/Icons';
-import { fetchPaginatedData } from 'src/utils/fetchOptions';
 import { fetchUserOptions } from 'src/features/groups/utils';
+import {
+  fetchGroupOptions,
+  fetchPermissionOptions,
+} from 'src/features/roles/utils';
 import { WIDER_DROPDOWN_WIDTH } from 'src/components/ListView/utils';
-import { GroupObject } from '../GroupsList';
 
 const PAGE_SIZE = 25;
 
@@ -70,6 +74,61 @@ enum ModalType {
   DUPLICATE = 'duplicate',
 }
 
+// Defined at module scope so the cells keep a stable component type across
+// renders; nested definitions would remount the cells on every render
+// (see #45312).
+function RoleNameCell({
+  row: {
+    original: { name },
+  },
+}: {
+  row: { original: RoleObject };
+}) {
+  return <span>{name}</span>;
+}
+
+function RoleActionsCell({
+  role,
+  isAdmin,
+  onEdit,
+  onDuplicate,
+  onDelete,
+}: {
+  role: RoleObject;
+  isAdmin: boolean;
+  onEdit: (role: RoleObject) => void;
+  onDuplicate: (role: RoleObject) => void;
+  onDelete: (role: RoleObject) => void;
+}) {
+  const actions = isAdmin
+    ? [
+        {
+          label: 'role-list-edit-action',
+          tooltip: t('Edit role'),
+          placement: 'bottom',
+          icon: 'EditOutlined',
+          onClick: () => onEdit(role),
+        },
+        {
+          label: 'role-list-duplicate-action',
+          tooltip: t('Duplicate role'),
+          placement: 'bottom',
+          icon: 'CopyOutlined',
+          onClick: () => onDuplicate(role),
+        },
+        {
+          label: 'role-list-delete-action',
+          tooltip: t('Delete role'),
+          placement: 'bottom',
+          icon: 'DeleteOutlined',
+          onClick: () => onDelete(role),
+        },
+      ]
+    : [];
+
+  return <ListViewActionsBar actions={actions as ListViewActionProps[]} />;
+}
+
 function RolesList({ addDangerToast, addSuccessToast, user }: RolesListProps) {
   const {
     state: {
@@ -92,57 +151,18 @@ function RolesList({ addDangerToast, addSuccessToast, user }: RolesListProps) {
     add: false,
     duplicate: false,
   });
-  const openModal = (type: ModalType) =>
-    setModalState(prev => ({ ...prev, [type]: true }));
+  const openModal = useCallback(
+    (type: ModalType) => setModalState(prev => ({ ...prev, [type]: true })),
+    [],
+  );
   const closeModal = (type: ModalType) =>
     setModalState(prev => ({ ...prev, [type]: false }));
 
   const [currentRole, setCurrentRole] = useState<RoleObject | null>(null);
   const [roleCurrentlyDeleting, setRoleCurrentlyDeleting] =
     useState<RoleObject | null>(null);
-  const [permissions, setPermissions] = useState<FormattedPermission[]>([]);
-  const [groups, setGroups] = useState<GroupObject[]>([]);
-  const [loadingState, setLoadingState] = useState({
-    permissions: true,
-    groups: true,
-  });
 
   const isAdmin = useMemo(() => isUserAdmin(user), [user]);
-
-  const fetchPermissions = useCallback(() => {
-    fetchPaginatedData({
-      endpoint: '/api/v1/security/permissions-resources/',
-      setData: setPermissions,
-      setLoadingState,
-      loadingKey: 'permissions',
-      addDangerToast,
-      errorMessage: 'Error while fetching permissions',
-      mapResult: ({ permission, view_menu, id }) => ({
-        label: `${permission.name.replace(/_/g, ' ')} ${view_menu.name.replace(/_/g, ' ')}`,
-        value: `${permission.name}__${view_menu.name}`,
-        id,
-      }),
-    });
-  }, [addDangerToast]);
-
-  const fetchGroups = useCallback(() => {
-    fetchPaginatedData({
-      endpoint: '/api/v1/security/groups/',
-      setData: setGroups,
-      setLoadingState,
-      loadingKey: 'groups',
-      addDangerToast,
-      errorMessage: t('Error while fetching groups'),
-    });
-  }, [addDangerToast]);
-
-  useEffect(() => {
-    fetchPermissions();
-  }, [fetchPermissions]);
-
-  useEffect(() => {
-    fetchGroups();
-  }, [fetchGroups]);
 
   const handleRoleDelete = async ({ id, name }: RoleObject) => {
     try {
@@ -183,23 +203,50 @@ function RolesList({ addDangerToast, addSuccessToast, user }: RolesListProps) {
   };
 
   const initialSort = [{ id: 'name', desc: true }];
-  const columns = useMemo(
+
+  const handleEditRole = useCallback(
+    (role: RoleObject) => {
+      setCurrentRole(role);
+      openModal(ModalType.EDIT);
+    },
+    [openModal],
+  );
+  const handleDuplicateRole = useCallback(
+    (role: RoleObject) => {
+      setCurrentRole(role);
+      openModal(ModalType.DUPLICATE);
+    },
+    [openModal],
+  );
+
+  // Stable across renders so the actions cell is not recreated (see #45312).
+  const renderActionsCell = useCallback(
+    ({ row: { original } }: { row: { original: RoleObject } }) => (
+      <RoleActionsCell
+        role={original}
+        isAdmin={isAdmin}
+        onEdit={handleEditRole}
+        onDuplicate={handleDuplicateRole}
+        onDelete={setRoleCurrentlyDeleting}
+      />
+    ),
+    [isAdmin, handleEditRole, handleDuplicateRole],
+  );
+
+  const columns = useMemo<ListViewColumn<RoleObject>[]>(
     () => [
       {
         accessor: 'name',
         id: 'name',
         Header: t('Name'),
-        size: 'xxl',
-        Cell: ({
-          row: {
-            original: { name },
-          },
-        }: any) => <span>{name}</span>,
+        layout: 'title',
+        Cell: RoleNameCell,
       },
       {
         accessor: 'user_ids',
         id: 'user_ids',
         Header: t('Users'),
+        layout: 'tags',
         hidden: true,
         Cell: ({ row: { original } }: any) => original.user_ids.join(', '),
       },
@@ -207,67 +254,29 @@ function RolesList({ addDangerToast, addSuccessToast, user }: RolesListProps) {
         accessor: 'group_ids',
         id: 'group_ids',
         Header: t('Groups'),
+        layout: 'tags',
         hidden: true,
-        Cell: ({ row: { original } }: any) => original.groups_ids.join(', '),
+        Cell: ({ row: { original } }: any) => original.group_ids.join(', '),
       },
       {
         accessor: 'permission_ids',
         id: 'permission_ids',
         Header: t('Permissions'),
+        layout: 'tags',
         hidden: true,
         Cell: ({ row: { original } }: any) =>
           original.permission_ids.join(', '),
       },
       {
-        Cell: ({ row: { original } }: any) => {
-          const handleEdit = () => {
-            setCurrentRole(original);
-            openModal(ModalType.EDIT);
-          };
-          const handleDelete = () => setRoleCurrentlyDeleting(original);
-          const handleDuplicate = () => {
-            setCurrentRole(original);
-            openModal(ModalType.DUPLICATE);
-          };
-
-          const actions = isAdmin
-            ? [
-                {
-                  label: 'role-list-edit-action',
-                  tooltip: t('Edit role'),
-                  placement: 'bottom',
-                  icon: 'EditOutlined',
-                  onClick: handleEdit,
-                },
-                {
-                  label: 'role-list-duplicate-action',
-                  tooltip: t('Duplicate role'),
-                  placement: 'bottom',
-                  icon: 'CopyOutlined',
-                  onClick: handleDuplicate,
-                },
-                {
-                  label: 'role-list-delete-action',
-                  tooltip: t('Delete role'),
-                  placement: 'bottom',
-                  icon: 'DeleteOutlined',
-                  onClick: handleDelete,
-                },
-              ]
-            : [];
-
-          return (
-            <ListViewActionsBar actions={actions as ListViewActionProps[]} />
-          );
-        },
+        Cell: renderActionsCell,
         Header: t('Actions'),
         id: 'actions',
         disableSortBy: true,
         hidden: !isAdmin,
-        size: 'xl',
+        layout: 'actions',
       },
     ],
-    [isAdmin],
+    [isAdmin, renderActionsCell],
   );
 
   const subMenuButtons: SubMenuProps['buttons'] = [];
@@ -286,7 +295,6 @@ function RolesList({ addDangerToast, addSuccessToast, user }: RolesListProps) {
         onClick: () => {
           openModal(ModalType.ADD);
         },
-        loading: loadingState.permissions,
         'data-test': 'add-role-button',
       },
     );
@@ -300,6 +308,7 @@ function RolesList({ addDangerToast, addSuccessToast, user }: RolesListProps) {
         id: 'name',
         input: 'search',
         operator: FilterOperator.Contains,
+        inputName: 'role_list_search',
       },
       {
         Header: t('Users'),
@@ -310,7 +319,7 @@ function RolesList({ addDangerToast, addSuccessToast, user }: RolesListProps) {
         unfilteredLabel: t('All'),
         fetchSelects: async (filterValue, page, pageSize) =>
           fetchUserOptions(filterValue, page, pageSize, addDangerToast),
-        dropdownStyle: { minWidth: WIDER_DROPDOWN_WIDTH },
+        popupStyle: { minWidth: WIDER_DROPDOWN_WIDTH },
       },
       {
         Header: t('Permissions'),
@@ -319,12 +328,9 @@ function RolesList({ addDangerToast, addSuccessToast, user }: RolesListProps) {
         input: 'select',
         operator: FilterOperator.RelationOneMany,
         unfilteredLabel: t('All'),
-        selects: permissions?.map(permission => ({
-          label: permission.label,
-          value: permission.id,
-        })),
-        loading: loadingState.permissions,
-        dropdownStyle: { minWidth: WIDER_DROPDOWN_WIDTH },
+        fetchSelects: async (filterValue, page, pageSize) =>
+          fetchPermissionOptions(filterValue, page, pageSize, addDangerToast),
+        popupStyle: { minWidth: WIDER_DROPDOWN_WIDTH },
       },
       {
         Header: t('Groups'),
@@ -333,15 +339,12 @@ function RolesList({ addDangerToast, addSuccessToast, user }: RolesListProps) {
         input: 'select',
         operator: FilterOperator.RelationOneMany,
         unfilteredLabel: t('All'),
-        selects: groups?.map(group => ({
-          label: group.name,
-          value: group.id,
-        })),
-        loading: loadingState.groups,
-        dropdownStyle: { minWidth: WIDER_DROPDOWN_WIDTH },
+        fetchSelects: async (filterValue, page, pageSize) =>
+          fetchGroupOptions(filterValue, page, pageSize, addDangerToast),
+        popupStyle: { minWidth: WIDER_DROPDOWN_WIDTH },
       },
     ],
-    [permissions, groups, loadingState.groups, loadingState.permissions],
+    [addDangerToast],
   );
 
   const emptyState = {
@@ -370,7 +373,6 @@ function RolesList({ addDangerToast, addSuccessToast, user }: RolesListProps) {
           refreshData();
           closeModal(ModalType.ADD);
         }}
-        permissions={permissions}
       />
       {modalState.edit && currentRole && (
         <RoleListEditModal
@@ -381,8 +383,6 @@ function RolesList({ addDangerToast, addSuccessToast, user }: RolesListProps) {
             refreshData();
             closeModal(ModalType.EDIT);
           }}
-          permissions={permissions}
-          groups={groups}
         />
       )}
       {modalState.duplicate && currentRole && (

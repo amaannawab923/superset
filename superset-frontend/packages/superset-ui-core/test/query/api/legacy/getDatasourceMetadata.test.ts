@@ -21,26 +21,29 @@ import { getDatasourceMetadata } from '../../../../src/query/api/legacy';
 
 import setupClientForTest from '../setupClientForTest';
 
-describe('getFormData()', () => {
-  beforeAll(() => setupClientForTest());
+beforeAll(() => fetchMock.mockGlobal());
+afterAll(() => fetchMock.hardReset());
 
-  afterEach(() => fetchMock.restore());
+beforeAll(() => setupClientForTest());
 
-  it('returns datasource metadata for given datasource key', () => {
-    const mockData = {
-      field1: 'abc',
-      field2: 'def',
-    };
+afterEach(() => fetchMock.clearHistory().removeRoutes());
 
-    fetchMock.get(
-      'glob:*/superset/fetch_datasource_metadata?datasourceKey=1__table',
-      mockData,
-    );
+test('getFormData() returns datasource metadata for given datasource key', () => {
+  const mockData = {
+    field1: 'abc',
+    field2: 'def',
+  };
 
-    return expect(
-      getDatasourceMetadata({
-        datasourceKey: '1__table',
-      }),
-    ).resolves.toEqual(mockData);
-  });
+  // post-`route_base=""`, the legacy endpoint collapsed
+  // from `/superset/fetch_datasource_metadata` to `/fetch_datasource_metadata`.
+  fetchMock.get(
+    'glob:*/fetch_datasource_metadata?datasourceKey=1__table',
+    mockData,
+  );
+
+  return expect(
+    getDatasourceMetadata({
+      datasourceKey: '1__table',
+    }),
+  ).resolves.toEqual(mockData);
 });

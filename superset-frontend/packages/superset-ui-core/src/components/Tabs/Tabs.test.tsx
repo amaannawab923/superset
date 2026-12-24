@@ -38,282 +38,264 @@ const defaultItems = [
   },
 ];
 
-describe('Tabs', () => {
-  describe('Basic Tabs', () => {
-    it('should render tabs with default props', () => {
-      const { getByText, container } = render(<Tabs items={defaultItems} />);
+test('Tabs Basic Tabs should render tabs with default props', () => {
+  const { getByText, container } = render(<Tabs items={defaultItems} />);
 
-      expect(getByText('Tab 1')).toBeInTheDocument();
-      expect(getByText('Tab 2')).toBeInTheDocument();
-      expect(getByText('Tab 3')).toBeInTheDocument();
+  expect(getByText('Tab 1')).toBeInTheDocument();
+  expect(getByText('Tab 2')).toBeInTheDocument();
+  expect(getByText('Tab 3')).toBeInTheDocument();
 
-      const activeTabContent = container.querySelector(
-        '.ant-tabs-tabpane-active',
-      );
+  const activeTabContent = container.querySelector('.ant-tabs-content-active');
 
-      expect(activeTabContent).toBeDefined();
-      expect(
-        activeTabContent?.querySelector('[data-testid="tab1-content"]'),
-      ).toBeDefined();
-    });
+  expect(activeTabContent).toBeDefined();
+  expect(
+    activeTabContent?.querySelector('[data-testid="tab1-content"]'),
+  ).toBeDefined();
+});
 
-    it('should render tabs component structure', () => {
-      const { container } = render(<Tabs items={defaultItems} />);
-      const tabsElement = container.querySelector('.ant-tabs');
-      const tabsNav = container.querySelector('.ant-tabs-nav');
-      const tabsContent = container.querySelector('.ant-tabs-content-holder');
+test('Tabs Basic Tabs should render tabs component structure', () => {
+  const { container } = render(<Tabs items={defaultItems} />);
+  const tabsElement = container.querySelector('.ant-tabs');
+  const tabsNav = container.querySelector('.ant-tabs-nav');
+  const tabsContent = container.querySelector('.ant-tabs-body-holder');
 
-      expect(tabsElement).toBeDefined();
-      expect(tabsNav).toBeDefined();
-      expect(tabsContent).toBeDefined();
-    });
+  expect(tabsElement).toBeDefined();
+  expect(tabsNav).toBeDefined();
+  expect(tabsContent).toBeDefined();
+});
 
-    it('should apply default tabBarStyle with padding', () => {
-      const { container } = render(<Tabs items={defaultItems} />);
-      const tabsNav = container.querySelector('.ant-tabs-nav') as HTMLElement;
+test('Tabs Basic Tabs should apply default tabBarStyle with padding', () => {
+  const { container } = render(<Tabs items={defaultItems} />);
+  const tabsNav = container.querySelector('.ant-tabs-nav') as HTMLElement;
 
-      // Check that tabBarStyle is applied (default padding is added)
-      expect(tabsNav?.style?.paddingLeft).toBeDefined();
-    });
+  // Check that tabBarStyle is applied (default padding is added)
+  expect(tabsNav?.style?.paddingLeft).toBeDefined();
+});
 
-    it('should merge custom tabBarStyle with defaults', () => {
-      const customStyle = { paddingRight: '20px', backgroundColor: 'red' };
-      const { container } = render(
-        <Tabs items={defaultItems} tabBarStyle={customStyle} />,
-      );
-      const tabsNav = container.querySelector('.ant-tabs-nav') as HTMLElement;
+test('Tabs Basic Tabs should merge custom tabBarStyle with defaults', () => {
+  const customStyle = { paddingRight: '20px', backgroundColor: 'red' };
+  const { container } = render(
+    <Tabs items={defaultItems} tabBarStyle={customStyle} />,
+  );
+  const tabsNav = container.querySelector('.ant-tabs-nav') as HTMLElement;
 
-      expect(tabsNav?.style?.paddingLeft).toBeDefined();
-      expect(tabsNav?.style?.paddingRight).toBe('20px');
-      expect(tabsNav?.style?.backgroundColor).toBe('red');
-    });
+  expect(tabsNav?.style?.paddingLeft).toBeDefined();
+  expect(tabsNav?.style?.paddingRight).toBe('20px');
+  expect(tabsNav?.style?.backgroundColor).toBe('red');
+});
 
-    it('should handle allowOverflow prop', () => {
-      const { container: allowContainer } = render(
-        <Tabs items={defaultItems} allowOverflow />,
-      );
-      const { container: disallowContainer } = render(
-        <Tabs items={defaultItems} allowOverflow={false} />,
-      );
+test('Tabs Basic Tabs should handle allowOverflow prop', () => {
+  const { container: allowContainer } = render(
+    <Tabs items={defaultItems} allowOverflow />,
+  );
+  const { container: disallowContainer } = render(
+    <Tabs items={defaultItems} allowOverflow={false} />,
+  );
 
-      expect(allowContainer.querySelector('.ant-tabs')).toBeDefined();
-      expect(disallowContainer.querySelector('.ant-tabs')).toBeDefined();
-    });
+  expect(allowContainer.querySelector('.ant-tabs')).toBeDefined();
+  expect(disallowContainer.querySelector('.ant-tabs')).toBeDefined();
+});
 
-    it('should disable animation by default', () => {
-      const { container } = render(<Tabs items={defaultItems} />);
-      const tabsElement = container.querySelector('.ant-tabs');
+test('Tabs Basic Tabs should disable animation by default', () => {
+  const { container } = render(<Tabs items={defaultItems} />);
+  const tabsElement = container.querySelector('.ant-tabs');
 
-      expect(tabsElement?.className).not.toContain('ant-tabs-animated');
-    });
+  expect(tabsElement?.className).not.toContain('ant-tabs-animated');
+});
 
-    it('should handle tab change events', () => {
-      const onChangeMock = jest.fn();
-      const { getByText } = render(
-        <Tabs items={defaultItems} onChange={onChangeMock} />,
-      );
+test('Tabs Basic Tabs should handle tab change events', () => {
+  const onChangeMock = jest.fn();
+  const { getByText } = render(
+    <Tabs items={defaultItems} onChange={onChangeMock} />,
+  );
 
-      fireEvent.click(getByText('Tab 2'));
+  fireEvent.click(getByText('Tab 2'));
 
-      expect(onChangeMock).toHaveBeenCalledWith('2');
-    });
+  expect(onChangeMock).toHaveBeenCalledWith('2');
+});
 
-    it('should pass through additional props to Antd Tabs', () => {
-      const onTabClickMock = jest.fn();
-      const { getByText } = render(
-        <Tabs
-          items={defaultItems}
-          onTabClick={onTabClickMock}
-          size="large"
-          centered
-        />,
-      );
+test('Tabs Basic Tabs should pass through additional props to Antd Tabs', () => {
+  const onTabClickMock = jest.fn();
+  const { getByText } = render(
+    <Tabs
+      items={defaultItems}
+      onTabClick={onTabClickMock}
+      size="large"
+      centered
+    />,
+  );
 
-      fireEvent.click(getByText('Tab 2'));
+  fireEvent.click(getByText('Tab 2'));
 
-      expect(onTabClickMock).toHaveBeenCalled();
-    });
+  expect(onTabClickMock).toHaveBeenCalled();
+});
+
+test('Tabs EditableTabs should render with editable features', () => {
+  const { container } = render(<EditableTabs items={defaultItems} />);
+
+  const tabsElement = container.querySelector('.ant-tabs');
+
+  expect(tabsElement?.className).toContain('ant-tabs-card');
+  expect(tabsElement?.className).toContain('ant-tabs-editable-card');
+});
+
+test('Tabs EditableTabs should handle onEdit callback for add/remove actions', () => {
+  const onEditMock = jest.fn();
+  const itemsWithRemove = defaultItems.map(item => ({
+    ...item,
+    closable: true,
+  }));
+
+  const { container } = render(
+    <EditableTabs items={itemsWithRemove} onEdit={onEditMock} />,
+  );
+
+  const removeButton = container.querySelector('.ant-tabs-tab-remove');
+  expect(removeButton).toBeDefined();
+
+  fireEvent.click(removeButton!);
+  expect(onEditMock).toHaveBeenCalledWith(expect.any(String), 'remove');
+});
+
+test('Tabs EditableTabs should have default props set correctly', () => {
+  expect(EditableTabs.defaultProps?.type).toBe('editable-card');
+  expect(EditableTabs.defaultProps?.animated).toEqual({
+    inkBar: true,
+    tabPane: false,
   });
+});
 
-  describe('EditableTabs', () => {
-    it('should render with editable features', () => {
-      const { container } = render(<EditableTabs items={defaultItems} />);
+test('Tabs LineEditableTabs should render as line-style editable tabs', () => {
+  const { container } = render(<LineEditableTabs items={defaultItems} />);
 
-      const tabsElement = container.querySelector('.ant-tabs');
+  const tabsElement = container.querySelector('.ant-tabs');
 
-      expect(tabsElement?.className).toContain('ant-tabs-card');
-      expect(tabsElement?.className).toContain('ant-tabs-editable-card');
-    });
+  expect(tabsElement?.className).toContain('ant-tabs-card');
+  expect(tabsElement?.className).toContain('ant-tabs-editable-card');
+});
 
-    it('should handle onEdit callback for add/remove actions', () => {
-      const onEditMock = jest.fn();
-      const itemsWithRemove = defaultItems.map(item => ({
-        ...item,
-        closable: true,
-      }));
+test('Tabs LineEditableTabs should render with line-specific styling', () => {
+  const { container } = render(<LineEditableTabs items={defaultItems} />);
 
-      const { container } = render(
-        <EditableTabs items={itemsWithRemove} onEdit={onEditMock} />,
-      );
+  const inkBar = container.querySelector('.ant-tabs-ink-bar');
+  expect(inkBar).toBeDefined();
+});
 
-      const removeButton = container.querySelector('.ant-tabs-tab-remove');
-      expect(removeButton).toBeDefined();
+test('Tabs TabPane Legacy Support should support TabPane component access', () => {
+  expect(Tabs.TabPane).toBeDefined();
+  expect(EditableTabs.TabPane).toBeDefined();
+  expect(LineEditableTabs.TabPane).toBeDefined();
+});
 
-      fireEvent.click(removeButton!);
-      expect(onEditMock).toHaveBeenCalledWith(expect.any(String), 'remove');
-    });
+test('Tabs TabPane Legacy Support should render using legacy TabPane syntax', () => {
+  const { getByText, container } = render(
+    <Tabs>
+      <Tabs.TabPane tab="Legacy Tab 1" key="1">
+        <div data-testid="legacy-content-1">Legacy content 1</div>
+      </Tabs.TabPane>
+      <Tabs.TabPane tab="Legacy Tab 2" key="2">
+        <div data-testid="legacy-content-2">Legacy content 2</div>
+      </Tabs.TabPane>
+    </Tabs>,
+  );
 
-    it('should have default props set correctly', () => {
-      expect(EditableTabs.defaultProps?.type).toBe('editable-card');
-      expect(EditableTabs.defaultProps?.animated).toEqual({
-        inkBar: true,
-        tabPane: false,
-      });
-    });
-  });
+  expect(getByText('Legacy Tab 1')).toBeInTheDocument();
+  expect(getByText('Legacy Tab 2')).toBeInTheDocument();
 
-  describe('LineEditableTabs', () => {
-    it('should render as line-style editable tabs', () => {
-      const { container } = render(<LineEditableTabs items={defaultItems} />);
+  const activeTabContent = container.querySelector(
+    '.ant-tabs-content-active [data-testid="legacy-content-1"]',
+  );
 
-      const tabsElement = container.querySelector('.ant-tabs');
+  expect(activeTabContent).toBeDefined();
+  expect(activeTabContent?.textContent).toBe('Legacy content 1');
+});
 
-      expect(tabsElement?.className).toContain('ant-tabs-card');
-      expect(tabsElement?.className).toContain('ant-tabs-editable-card');
-    });
+test('Tabs Edge Cases should handle empty items array', () => {
+  const { container } = render(<Tabs items={[]} />);
+  const tabsElement = container.querySelector('.ant-tabs');
 
-    it('should render with line-specific styling', () => {
-      const { container } = render(<LineEditableTabs items={defaultItems} />);
+  expect(tabsElement).toBeDefined();
+});
 
-      const inkBar = container.querySelector('.ant-tabs-ink-bar');
-      expect(inkBar).toBeDefined();
-    });
-  });
+test('Tabs Edge Cases should handle undefined items', () => {
+  const { container } = render(<Tabs />);
+  const tabsElement = container.querySelector('.ant-tabs');
 
-  describe('TabPane Legacy Support', () => {
-    it('should support TabPane component access', () => {
-      expect(Tabs.TabPane).toBeDefined();
-      expect(EditableTabs.TabPane).toBeDefined();
-      expect(LineEditableTabs.TabPane).toBeDefined();
-    });
+  expect(tabsElement).toBeDefined();
+});
 
-    it('should render using legacy TabPane syntax', () => {
-      const { getByText, container } = render(
-        <Tabs>
-          <Tabs.TabPane tab="Legacy Tab 1" key="1">
-            <div data-testid="legacy-content-1">Legacy content 1</div>
-          </Tabs.TabPane>
-          <Tabs.TabPane tab="Legacy Tab 2" key="2">
-            <div data-testid="legacy-content-2">Legacy content 2</div>
-          </Tabs.TabPane>
-        </Tabs>,
-      );
+test('Tabs Edge Cases should handle tabs with no content', () => {
+  const itemsWithoutContent = [
+    { key: '1', label: 'Tab 1' },
+    { key: '2', label: 'Tab 2' },
+  ];
 
-      expect(getByText('Legacy Tab 1')).toBeInTheDocument();
-      expect(getByText('Legacy Tab 2')).toBeInTheDocument();
+  const { getByText } = render(<Tabs items={itemsWithoutContent} />);
 
-      const activeTabContent = container.querySelector(
-        '.ant-tabs-tabpane-active [data-testid="legacy-content-1"]',
-      );
+  expect(getByText('Tab 1')).toBeInTheDocument();
+  expect(getByText('Tab 2')).toBeInTheDocument();
+});
 
-      expect(activeTabContent).toBeDefined();
-      expect(activeTabContent?.textContent).toBe('Legacy content 1');
-    });
-  });
+test('Tabs Edge Cases should handle allowOverflow default value', () => {
+  const { container } = render(<Tabs items={defaultItems} />);
+  expect(container.querySelector('.ant-tabs')).toBeDefined();
+});
 
-  describe('Edge Cases', () => {
-    it('should handle empty items array', () => {
-      const { container } = render(<Tabs items={[]} />);
-      const tabsElement = container.querySelector('.ant-tabs');
+test('Tabs Accessibility should render with proper ARIA roles', () => {
+  const { container } = render(<Tabs items={defaultItems} />);
 
-      expect(tabsElement).toBeDefined();
-    });
+  const tablist = container.querySelector('[role="tablist"]');
+  const tabs = container.querySelectorAll('[role="tab"]');
 
-    it('should handle undefined items', () => {
-      const { container } = render(<Tabs />);
-      const tabsElement = container.querySelector('.ant-tabs');
+  expect(tablist).toBeDefined();
+  expect(tabs.length).toBe(3);
+});
 
-      expect(tabsElement).toBeDefined();
-    });
+test('Tabs Accessibility should support keyboard navigation', () => {
+  const { container, getByText } = render(<Tabs items={defaultItems} />);
 
-    it('should handle tabs with no content', () => {
-      const itemsWithoutContent = [
-        { key: '1', label: 'Tab 1' },
-        { key: '2', label: 'Tab 2' },
-      ];
+  const firstTab = container.querySelector('[role="tab"]');
+  const secondTab = getByText('Tab 2');
 
-      const { getByText } = render(<Tabs items={itemsWithoutContent} />);
+  if (firstTab) {
+    fireEvent.keyDown(firstTab, { key: 'ArrowRight', code: 'ArrowRight' });
+  }
 
-      expect(getByText('Tab 1')).toBeInTheDocument();
-      expect(getByText('Tab 2')).toBeInTheDocument();
-    });
+  fireEvent.click(secondTab);
 
-    it('should handle allowOverflow default value', () => {
-      const { container } = render(<Tabs items={defaultItems} />);
-      expect(container.querySelector('.ant-tabs')).toBeDefined();
-    });
-  });
+  expect(secondTab).toBeInTheDocument();
+});
 
-  describe('Accessibility', () => {
-    it('should render with proper ARIA roles', () => {
-      const { container } = render(<Tabs items={defaultItems} />);
+test('Tabs Styling Integration should accept and apply custom CSS classes', () => {
+  const { container } = render(
+    // eslint-disable-next-line react/forbid-component-props
+    <Tabs items={defaultItems} className="custom-tabs-class" />,
+  );
 
-      const tablist = container.querySelector('[role="tablist"]');
-      const tabs = container.querySelectorAll('[role="tab"]');
+  const tabsElement = container.querySelector('.ant-tabs');
 
-      expect(tablist).toBeDefined();
-      expect(tabs.length).toBe(3);
-    });
+  expect(tabsElement?.className).toContain('custom-tabs-class');
+});
 
-    it('should support keyboard navigation', () => {
-      const { container, getByText } = render(<Tabs items={defaultItems} />);
+test('Tabs Styling Integration should accept and apply custom styles', () => {
+  const customStyle = { minHeight: '200px' };
+  const { container } = render(
+    // eslint-disable-next-line react/forbid-component-props
+    <Tabs items={defaultItems} style={customStyle} />,
+  );
 
-      const firstTab = container.querySelector('[role="tab"]');
-      const secondTab = getByText('Tab 2');
+  const tabsElement = container.querySelector('.ant-tabs') as HTMLElement;
 
-      if (firstTab) {
-        fireEvent.keyDown(firstTab, { key: 'ArrowRight', code: 'ArrowRight' });
-      }
-
-      fireEvent.click(secondTab);
-
-      expect(secondTab).toBeInTheDocument();
-    });
-  });
-
-  describe('Styling Integration', () => {
-    it('should accept and apply custom CSS classes', () => {
-      const { container } = render(
-        // eslint-disable-next-line react/forbid-component-props
-        <Tabs items={defaultItems} className="custom-tabs-class" />,
-      );
-
-      const tabsElement = container.querySelector('.ant-tabs');
-
-      expect(tabsElement?.className).toContain('custom-tabs-class');
-    });
-
-    it('should accept and apply custom styles', () => {
-      const customStyle = { minHeight: '200px' };
-      const { container } = render(
-        // eslint-disable-next-line react/forbid-component-props
-        <Tabs items={defaultItems} style={customStyle} />,
-      );
-
-      const tabsElement = container.querySelector('.ant-tabs') as HTMLElement;
-
-      expect(tabsElement?.style?.minHeight).toBe('200px');
-    });
-  });
+  expect(tabsElement?.style?.minHeight).toBe('200px');
 });
 
 test('fullHeight prop renders component hierarchy correctly', () => {
   const { container } = render(<Tabs items={defaultItems} fullHeight />);
 
   const tabsElement = container.querySelector('.ant-tabs');
-  const contentHolder = container.querySelector('.ant-tabs-content-holder');
-  const content = container.querySelector('.ant-tabs-content');
-  const tabPane = container.querySelector('.ant-tabs-tabpane');
+  const contentHolder = container.querySelector('.ant-tabs-body-holder');
+  const content = container.querySelector('.ant-tabs-body');
+  const tabPane = container.querySelector('.ant-tabs-content');
 
   expect(tabsElement).toBeInTheDocument();
   expect(contentHolder).toBeInTheDocument();
@@ -343,9 +325,7 @@ test('fullHeight prop maintains structure when content updates', () => {
   rerender(<Tabs items={newItems} fullHeight />);
 
   const updatedTabsElement = container.querySelector('.ant-tabs');
-  const updatedContentHolder = container.querySelector(
-    '.ant-tabs-content-holder',
-  );
+  const updatedContentHolder = container.querySelector('.ant-tabs-body-holder');
 
   expect(updatedTabsElement).toBeInTheDocument();
   expect(updatedContentHolder).toBeInTheDocument();
@@ -359,7 +339,7 @@ test('fullHeight prop works with allowOverflow to handle tall content', () => {
 
   const tabsElement = container.querySelector('.ant-tabs') as HTMLElement;
   const contentHolder = container.querySelector(
-    '.ant-tabs-content-holder',
+    '.ant-tabs-body-holder',
   ) as HTMLElement;
 
   expect(tabsElement).toBeInTheDocument();

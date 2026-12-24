@@ -16,43 +16,57 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { isDefined, QueryData, t } from '@superset-ui/core';
-import { css, styled } from '@apache-superset/core/ui';
+import { isDefined, QueryData } from '@superset-ui/core';
+import { css, styled } from '@apache-superset/core/theme';
+import { t } from '@apache-superset/core/translation';
 import { SingleQueryResultPane } from 'src/explore/components/DataTablesPane/components/SingleQueryResultPane';
 import Tabs from '@superset-ui/core/components/Tabs';
 
-const DATA_SIZE = 15;
-
-const PaginationContainer = styled.div`
-  ${({ theme }) => css`
-    & .pagination-container {
-      bottom: ${-theme.sizeUnit * 4}px;
-    }
+const ResultContainer = styled.div`
+  ${() => css`
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
   `}
 `;
+
+// Only v1 chart-data results carry a `label_map`.
+const getLabelMap = (result: QueryData) =>
+  'label_map' in result ? result.label_map : undefined;
 
 export const useResultsTableView = (
   chartDataResult: QueryData[] | undefined,
   datasourceId: string,
   canDownload: boolean,
+  onDownloadCSV?: () => void,
+  onDownloadXLSX?: () => void,
+  onReload?: () => void,
+  // Maps column and metric names to the dataset's labels (verbose names)
+  columnDisplayNames?: Record<string, string>,
 ) => {
   if (!isDefined(chartDataResult)) {
     return <div />;
   }
   if (chartDataResult.length === 1) {
     return (
-      <PaginationContainer data-test="drill-by-results-table">
+      <ResultContainer data-test="drill-by-results-table">
         <SingleQueryResultPane
           colnames={chartDataResult[0].colnames}
+          collabels={chartDataResult[0].collabels}
           coltypes={chartDataResult[0].coltypes}
-          rowcount={chartDataResult[0].sql_rowcount}
+          rowcount={chartDataResult[0].rowcount}
           data={chartDataResult[0].data}
-          dataSize={DATA_SIZE}
           datasourceId={datasourceId}
           isVisible
           canDownload={canDownload}
+          onDownloadCSV={onDownloadCSV}
+          onDownloadXLSX={onDownloadXLSX}
+          onReload={onReload}
+          columnDisplayNames={columnDisplayNames}
+          labelMap={getLabelMap(chartDataResult[0])}
         />
-      </PaginationContainer>
+      </ResultContainer>
     );
   }
   return (
@@ -62,18 +76,23 @@ export const useResultsTableView = (
         key: `result-tab-${index}`,
         label: t('Results %s', index + 1),
         children: (
-          <PaginationContainer>
+          <ResultContainer>
             <SingleQueryResultPane
               colnames={res.colnames}
+              collabels={res.collabels}
               coltypes={res.coltypes}
               data={res.data}
-              rowcount={res.sql_rowcount}
-              dataSize={DATA_SIZE}
+              rowcount={res.rowcount}
               datasourceId={datasourceId}
               isVisible
               canDownload={canDownload}
+              onDownloadCSV={onDownloadCSV}
+              onDownloadXLSX={onDownloadXLSX}
+              onReload={onReload}
+              columnDisplayNames={columnDisplayNames}
+              labelMap={getLabelMap(res)}
             />
-          </PaginationContainer>
+          </ResultContainer>
         ),
       }))}
     />

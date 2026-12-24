@@ -17,21 +17,24 @@
  * under the License.
  */
 import { DatePicker as AntdDatePicker } from 'antd';
-import { css } from '@apache-superset/core/ui';
+import { css } from '@apache-superset/core/theme';
+import {
+  NonTextContrastProvider,
+  withNonTextContrast,
+} from '../AntdThemeProvider/NonTextContrastProvider';
 import type { DatePickerProps, RangePickerProps } from './types';
 
 export const DatePicker = (props: DatePickerProps) => (
-  <AntdDatePicker
-    css={css`
-      width: 100%;
-    `}
-    {...props}
-  />
+  <NonTextContrastProvider>
+    <AntdDatePicker
+      css={css`
+        width: 100%;
+      `}
+      {...props}
+    />
+  </NonTextContrastProvider>
 );
 
-// Disable ESLint rule to allow tsc to infer proper type for RangePicker.
-// eslint-disable-next-line prefer-destructuring
-export const RangePicker: typeof AntdDatePicker.RangePicker =
-  AntdDatePicker.RangePicker;
+export const RangePicker = withNonTextContrast(AntdDatePicker.RangePicker);
 
 export type { DatePickerProps, RangePickerProps };

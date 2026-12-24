@@ -20,29 +20,31 @@ import fetchMock from 'fetch-mock';
 import { buildQueryContext, ApiV1, VizType } from '@superset-ui/core';
 import setupClientForTest from '../setupClientForTest';
 
-describe('API v1 > getChartData()', () => {
-  beforeAll(() => setupClientForTest());
-  afterEach(() => fetchMock.restore());
+beforeAll(() => fetchMock.mockGlobal());
+afterAll(() => fetchMock.hardReset());
 
-  it('returns a promise of ChartDataResponse', async () => {
-    const response = {
-      result: [
-        {
-          field1: 'abc',
-          field2: 'def',
-        },
-      ],
-    };
+beforeAll(() => setupClientForTest());
 
-    fetchMock.post('glob:*/api/v1/chart/data', response);
+afterEach(() => fetchMock.clearHistory().removeRoutes());
 
-    const result = await ApiV1.getChartData(
-      buildQueryContext({
-        granularity: 'minute',
-        viz_type: VizType.WordCloud,
-        datasource: '1__table',
-      }),
-    );
-    return expect(result).toEqual(response);
-  });
+test('API v1 > getChartData() returns a promise of ChartDataResponse', async () => {
+  const response = {
+    result: [
+      {
+        field1: 'abc',
+        field2: 'def',
+      },
+    ],
+  };
+
+  fetchMock.post('glob:*/api/v1/chart/data', response);
+
+  const result = await ApiV1.getChartData(
+    buildQueryContext({
+      granularity: 'minute',
+      viz_type: VizType.WordCloud,
+      datasource: '1__table',
+    }),
+  );
+  return expect(result).toEqual(response);
 });

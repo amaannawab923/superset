@@ -17,16 +17,31 @@
  * under the License.
  */
 import rison from 'rison';
+import { waitFor } from '@testing-library/react';
+import { getItem, LocalStorageKeys } from 'src/utils/localStorageHelpers';
+import { SupersetClient } from '@superset-ui/core';
+import { Chart } from 'src/types/Chart';
+import { onDeferred } from 'src/core/deferredWrites';
+import type { Dashboard } from 'src/views/CRUD/types';
 import {
   checkUploadExtensions,
+  handleChartDelete,
+  handleDashboardDelete,
   getAlreadyExists,
+  getEncryptedExtraFieldsNeeded,
   getFilterValues,
   getPasswordsNeeded,
   getSSHPasswordsNeeded,
   getSSHPrivateKeysNeeded,
   getSSHPrivateKeyPasswordsNeeded,
+  getTimeRangeAdjustments,
+  getTimeRangeAdjustmentsFingerprint,
+  getUnknownFields,
   hasTerminalValidation,
+  isTimeRangeAdjustments,
   isAlreadyExists,
+  isNavigationHandledByLink,
+  isNeedsEncryptedExtraField,
   isNeedsPassword,
   isNeedsSSHPassword,
   isNeedsSSHPrivateKey,
@@ -183,6 +198,110 @@ const sshTunnelPrivateKeyPasswordNeededErrors = {
     },
   ],
 };
+
+const encryptedExtraFieldNeededErrors = {
+  errors: [
+    {
+      message: 'Error importing database',
+      error_type: 'GENERIC_COMMAND_ERROR',
+      level: 'warning',
+      extra: {
+        'databases/imported_database.yaml': {
+          _schema: [
+            'Must provide value for masked_encrypted_extra field: $.credentials_info.private_key (Service Account Private Key)',
+          ],
+        },
+        issue_codes: [
+          {
+            code: 1010,
+            message:
+              'Issue 1010 - Superset encountered an error while running a command.',
+          },
+        ],
+      },
+    },
+  ],
+};
+
+const multipleEncryptedExtraFieldsNeededErrors = {
+  errors: [
+    {
+      message: 'Error importing database',
+      error_type: 'GENERIC_COMMAND_ERROR',
+      level: 'warning',
+      extra: {
+        'databases/snowflake_db.yaml': {
+          _schema: [
+            'Must provide value for masked_encrypted_extra field: $.auth_params.privatekey_body (Private Key Body)',
+            'Must provide value for masked_encrypted_extra field: $.auth_params.privatekey_pass (Private Key Password)',
+          ],
+        },
+        issue_codes: [
+          {
+            code: 1010,
+            message:
+              'Issue 1010 - Superset encountered an error while running a command.',
+          },
+        ],
+      },
+    },
+  ],
+};
+
+const encryptedExtraFieldNoLabelErrors = {
+  errors: [
+    {
+      message: 'Error importing database',
+      error_type: 'GENERIC_COMMAND_ERROR',
+      level: 'warning',
+      extra: {
+        'databases/imported_database.yaml': {
+          _schema: [
+            'Must provide value for masked_encrypted_extra field: $.some.field',
+          ],
+        },
+        issue_codes: [
+          {
+            code: 1010,
+            message:
+              'Issue 1010 - Superset encountered an error while running a command.',
+          },
+        ],
+      },
+    },
+  ],
+};
+
+test('identifies clicks a link has already navigated', () => {
+  document.body.innerHTML = `
+    <div id="card">
+      <a id="cover" href="/explore/?slice_id=1"><img id="thumbnail" alt="" /></a>
+      <span id="title">Chart</span>
+      <a id="anchorWithoutHref"><span id="inertLabel">Label</span></a>
+    </div>
+  `;
+  const target = (id: string) => ({ target: document.getElementById(id) });
+
+  // the link itself and anything nested inside it
+  expect(isNavigationHandledByLink(target('cover'))).toBe(true);
+  expect(isNavigationHandledByLink(target('thumbnail'))).toBe(true);
+
+  // the rest of the card still navigates through its own click handler
+  expect(isNavigationHandledByLink(target('title'))).toBe(false);
+  expect(isNavigationHandledByLink(target('card'))).toBe(false);
+
+  // an anchor with no href does not navigate, so it must not suppress the card
+  expect(isNavigationHandledByLink(target('anchorWithoutHref'))).toBe(false);
+  expect(isNavigationHandledByLink(target('inertLabel'))).toBe(false);
+
+  // targets that are not elements
+  expect(isNavigationHandledByLink({ target: null })).toBe(false);
+  expect(
+    isNavigationHandledByLink({ target: document.createTextNode('text') }),
+  ).toBe(false);
+
+  document.body.innerHTML = '';
+});
 
 test('identifies error payloads indicating that password is needed', () => {
   let needsPassword;
@@ -366,6 +485,85 @@ test('does not ask for password when the import type is wrong', () => {
   expect(hasTerminalValidation(error.errors)).toBe(true);
 });
 
+test('identifies error payloads indicating that encrypted extra fields are needed', () => {
+  expect(
+    isNeedsEncryptedExtraField({
+      _schema: [
+        'Must provide value for masked_encrypted_extra field: $.credentials_info.private_key (Service Account Private Key)',
+      ],
+    }),
+  ).toBe(true);
+
+  expect(
+    isNeedsEncryptedExtraField(
+      'Database already exists and `overwrite=true` was not passed',
+    ),
+  ).toBe(false);
+
+  expect(
+    isNeedsEncryptedExtraField({ type: ['Must be equal to Database.'] }),
+  ).toBe(false);
+
+  expect(
+    isNeedsEncryptedExtraField({
+      _schema: ['Must provide a password for the database'],
+    }),
+  ).toBe(false);
+});
+
+test('extracts encrypted extra fields needed with path and label', () => {
+  const result = getEncryptedExtraFieldsNeeded(
+    encryptedExtraFieldNeededErrors.errors,
+  );
+  expect(result).toEqual([
+    {
+      fileName: 'databases/imported_database.yaml',
+      fields: [
+        {
+          path: '$.credentials_info.private_key',
+          label: 'Service Account Private Key',
+        },
+      ],
+    },
+  ]);
+});
+
+test('extracts multiple encrypted extra fields from a single file', () => {
+  const result = getEncryptedExtraFieldsNeeded(
+    multipleEncryptedExtraFieldsNeededErrors.errors,
+  );
+  expect(result).toEqual([
+    {
+      fileName: 'databases/snowflake_db.yaml',
+      fields: [
+        { path: '$.auth_params.privatekey_body', label: 'Private Key Body' },
+        {
+          path: '$.auth_params.privatekey_pass',
+          label: 'Private Key Password',
+        },
+      ],
+    },
+  ]);
+});
+
+test('falls back to path as label when no parenthetical label is present', () => {
+  const result = getEncryptedExtraFieldsNeeded(
+    encryptedExtraFieldNoLabelErrors.errors,
+  );
+  expect(result).toEqual([
+    {
+      fileName: 'databases/imported_database.yaml',
+      fields: [{ path: '$.some.field', label: '$.some.field' }],
+    },
+  ]);
+});
+
+test('encrypted extra field errors are non-terminal', () => {
+  expect(hasTerminalValidation(encryptedExtraFieldNeededErrors.errors)).toBe(
+    false,
+  );
+});
+
 test('successfully modified rison to encode correctly', () => {
   const problemCharacters = '& # ? ^ { } [ ] | " = + `';
 
@@ -485,9 +683,9 @@ test('getFilterValues', () => {
       undefined,
       [
         {
-          id: 'owners',
-          operator: 'rel_m_m',
-          value: `${userId}`,
+          id: 'id',
+          operator: 'is_editable',
+          value: true,
         },
       ],
     ],
@@ -498,9 +696,9 @@ test('getFilterValues', () => {
       undefined,
       [
         {
-          id: 'owners',
-          operator: 'rel_m_m',
-          value: `${userId}`,
+          id: 'id',
+          operator: 'is_editable',
+          value: true,
         },
       ],
     ],
@@ -556,4 +754,297 @@ test('getFilterValues', () => {
       expectedValue,
     );
   });
+});
+
+test('handleChartDelete surfaces the blocking alert/report names from a 422', async () => {
+  const guardMessage =
+    'There are associated alerts or reports: TC-081 rerun report';
+  const deleteSpy = jest
+    .spyOn(SupersetClient, 'delete')
+    .mockRejectedValue(
+      new Response(JSON.stringify({ message: guardMessage }), { status: 422 }),
+    );
+  const addDangerToast = jest.fn();
+  try {
+    handleChartDelete(
+      { id: 1, slice_name: 'blocked chart' } as Chart,
+      jest.fn(),
+      addDangerToast,
+      jest.fn(),
+    );
+    await waitFor(() => expect(addDangerToast).toHaveBeenCalledTimes(1));
+    expect(addDangerToast.mock.calls[0][0]).toContain('TC-081 rerun report');
+    expect(addDangerToast.mock.calls[0][0]).toContain('blocked chart');
+  } finally {
+    deleteSpy.mockRestore();
+  }
+});
+
+test.each([true, false])(
+  'chart delete remembers its type only after archive success (soft delete %s)',
+  async enabled => {
+    const previousFlags = window.featureFlags;
+    window.featureFlags = { ...previousFlags, SOFT_DELETE: enabled };
+    localStorage.removeItem(LocalStorageKeys.LastArchivedType);
+    let completeDelete: ((response: Response) => void) | undefined;
+    const deleteSpy = jest.spyOn(SupersetClient, 'delete').mockImplementation(
+      () =>
+        new Promise<Response>(resolve => {
+          completeDelete = resolve;
+        }),
+    );
+    const addSuccessToast = jest.fn();
+    try {
+      handleChartDelete(
+        { id: 1, slice_name: 'Chart' } as Chart,
+        addSuccessToast,
+        jest.fn(),
+        jest.fn(),
+      );
+      expect(getItem(LocalStorageKeys.LastArchivedType, null)).toBeNull();
+      completeDelete?.(new Response());
+      await waitFor(() => expect(addSuccessToast).toHaveBeenCalledTimes(1));
+      expect(getItem(LocalStorageKeys.LastArchivedType, null)).toBe(
+        enabled ? 'chart' : null,
+      );
+    } finally {
+      deleteSpy.mockRestore();
+      window.featureFlags = previousFlags;
+      localStorage.removeItem(LocalStorageKeys.LastArchivedType);
+    }
+  },
+);
+
+test('treats import errors without extra metadata as terminal', () => {
+  expect(hasTerminalValidation([{ message: 'Import failed' }])).toBe(true);
+});
+
+const adjustment = {
+  kind: 'filter_default',
+  dashboard: 'Sales',
+  name: 'Date',
+  field: 'default',
+  old: null,
+  new: 'Last week',
+  old_label: 'No filter',
+  new_label: 'Last week',
+};
+
+test('reads time range adjustments and their fingerprint from import errors', () => {
+  const errors = [
+    {
+      message: 'Adjust',
+      extra: {
+        'dashboards/a.yaml': { time_range_adjustments: [adjustment] },
+        time_range_adjustments_fingerprint: 'abc',
+      },
+    },
+  ];
+
+  expect(getTimeRangeAdjustments(errors)).toEqual([adjustment]);
+  expect(getTimeRangeAdjustmentsFingerprint(errors)).toBe('abc');
+  expect(hasTerminalValidation(errors)).toBe(false);
+});
+
+test('treats a fingerprint without changes as a prompt, not a failure', () => {
+  const errors = [
+    {
+      message: 'No longer needed',
+      extra: { time_range_adjustments_fingerprint: 'abc' },
+    },
+  ];
+
+  expect(hasTerminalValidation(errors)).toBe(false);
+  expect(getTimeRangeAdjustments(errors)).toEqual([]);
+  expect(getTimeRangeAdjustmentsFingerprint(errors)).toBe('abc');
+});
+
+test('ignores malformed time range adjustment payloads', () => {
+  const malformed = [
+    { extra: { 'dashboards/a.yaml': { time_range_adjustments: [{}] } } },
+    { extra: { 'dashboards/b.yaml': { time_range_adjustments: 'x' } } },
+    { extra: { time_range_adjustments_fingerprint: 3 } },
+    { extra: null },
+    'error',
+  ];
+
+  expect(getTimeRangeAdjustments(malformed)).toEqual([]);
+  expect(getTimeRangeAdjustmentsFingerprint(malformed)).toBeUndefined();
+  expect(getTimeRangeAdjustments(undefined)).toEqual([]);
+  expect(isTimeRangeAdjustments({ time_range_adjustments: [{}] })).toBe(false);
+  expect(
+    hasTerminalValidation([
+      { extra: { 'dashboards/a.yaml': { time_range_adjustments: [{}] } } },
+    ]),
+  ).toBe(true);
+});
+
+test('getUnknownFields reads only the top-level unknown_fields lists', () => {
+  expect(
+    getUnknownFields([
+      {
+        message: 'Error importing dashboard',
+        extra: {
+          'databases/x.yaml': { cluster: ['Unknown field.'] },
+          unknown_fields: [
+            'databases/x.yaml: extra.cluster',
+            'datasets/y.yaml: columns.2.foo',
+          ],
+        },
+      },
+      { message: 'Import failed' },
+      { message: 'Import failed', extra: null },
+    ]),
+  ).toEqual([
+    'databases/x.yaml: extra.cluster',
+    'datasets/y.yaml: columns.2.foo',
+  ]);
+});
+
+test.each([
+  {
+    name: 'unknown fields alone',
+    fileErrors: {},
+    terminal: false,
+  },
+  {
+    name: 'unknown fields with already-exists and password errors',
+    fileErrors: {
+      'dashboards/z.yaml':
+        'Dashboard already exists and `overwrite=true` was not passed',
+      'databases/x.yaml': {
+        _schema: ['Must provide a password for the database'],
+      },
+    },
+    terminal: false,
+  },
+  {
+    name: 'unknown fields with a real error in a file',
+    fileErrors: {
+      'databases/x.yaml': {
+        database_name: ['Missing data for required field.'],
+      },
+    },
+    terminal: true,
+  },
+])('hasTerminalValidation: $name -> $terminal', ({ fileErrors, terminal }) => {
+  expect(
+    hasTerminalValidation([
+      {
+        message: 'Error importing database',
+        extra: {
+          ...fileErrors,
+          unknown_fields: ['databases/x.yaml: cluster'],
+          issue_codes: [{ code: 1010, message: 'Issue 1010' }],
+        },
+      },
+    ]),
+  ).toBe(terminal);
+});
+
+// A write the server accepted without applying: `202` with `deferred: true`
+// and no `result`. Nothing was archived, so the row is still there.
+const heldDelete = {
+  response: { status: 202 },
+  json: {
+    deferred: true,
+    message: 'Delete saved as a draft. Nothing has been removed.',
+    id: 21,
+    count: 1,
+  },
+} as unknown as Response;
+
+test('a held chart delete says so and does not remember an archive', async () => {
+  const previousFlags = window.featureFlags;
+  // With SOFT_DELETE off, `rememberArchivedType` is a no-op and asserting
+  // that nothing was remembered would pass for the wrong reason.
+  window.featureFlags = { ...previousFlags, SOFT_DELETE: true };
+  localStorage.removeItem(LocalStorageKeys.LastArchivedType);
+  const deleteSpy = jest
+    .spyOn(SupersetClient, 'delete')
+    .mockResolvedValue(heldDelete);
+  const addSuccessToast = jest.fn();
+  const refreshData = jest.fn();
+  const heard: unknown[] = [];
+  const subscription = onDeferred(write => heard.push(write));
+  try {
+    handleChartDelete(
+      { id: 1, slice_name: 'Chart' } as Chart,
+      addSuccessToast,
+      jest.fn(),
+      refreshData,
+    );
+    await waitFor(() => expect(addSuccessToast).toHaveBeenCalledTimes(1));
+
+    expect(addSuccessToast).toHaveBeenCalledWith(
+      'Delete saved as a draft. Nothing has been removed.',
+    );
+    // Remembering an archive is what sends the reader to an empty
+    // Recently Archived for something that was never removed.
+    expect(getItem(LocalStorageKeys.LastArchivedType, null)).toBeNull();
+    expect(refreshData).toHaveBeenCalled();
+    expect(heard).toHaveLength(1);
+  } finally {
+    subscription.dispose();
+    deleteSpy.mockRestore();
+    window.featureFlags = previousFlags;
+  }
+});
+
+test('a held dashboard delete says so and does not remember an archive', async () => {
+  const previousFlags = window.featureFlags;
+  // With SOFT_DELETE off, `rememberArchivedType` is a no-op and asserting
+  // that nothing was remembered would pass for the wrong reason.
+  window.featureFlags = { ...previousFlags, SOFT_DELETE: true };
+  localStorage.removeItem(LocalStorageKeys.LastArchivedType);
+  const deleteSpy = jest
+    .spyOn(SupersetClient, 'delete')
+    .mockResolvedValue(heldDelete);
+  const addSuccessToast = jest.fn();
+  const heard: unknown[] = [];
+  const subscription = onDeferred(write => heard.push(write));
+  try {
+    await handleDashboardDelete(
+      { id: 1, dashboard_title: 'Dashboard' } as Dashboard,
+      jest.fn(),
+      addSuccessToast,
+      jest.fn(),
+    );
+
+    expect(addSuccessToast).toHaveBeenCalledWith(
+      'Delete saved as a draft. Nothing has been removed.',
+    );
+    expect(getItem(LocalStorageKeys.LastArchivedType, null)).toBeNull();
+    expect(heard).toHaveLength(1);
+  } finally {
+    subscription.dispose();
+    deleteSpy.mockRestore();
+    window.featureFlags = previousFlags;
+  }
+});
+
+test('an applied delete is unaffected by the deferred-write guard', async () => {
+  const previousFlags = window.featureFlags;
+  // With SOFT_DELETE off, `rememberArchivedType` is a no-op and asserting
+  // that nothing was remembered would pass for the wrong reason.
+  window.featureFlags = { ...previousFlags, SOFT_DELETE: true };
+  localStorage.removeItem(LocalStorageKeys.LastArchivedType);
+  const deleteSpy = jest
+    .spyOn(SupersetClient, 'delete')
+    .mockResolvedValue(new Response());
+  const addSuccessToast = jest.fn();
+  try {
+    handleChartDelete(
+      { id: 1, slice_name: 'Chart' } as Chart,
+      addSuccessToast,
+      jest.fn(),
+      jest.fn(),
+    );
+    await waitFor(() => expect(addSuccessToast).toHaveBeenCalledTimes(1));
+    expect(addSuccessToast.mock.calls[0][0]).toContain('Chart');
+    expect(getItem(LocalStorageKeys.LastArchivedType, null)).not.toBeNull();
+  } finally {
+    deleteSpy.mockRestore();
+    window.featureFlags = previousFlags;
+  }
 });

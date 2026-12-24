@@ -18,13 +18,15 @@
  */
 import { ReactElement } from 'react';
 
-import { getExtensionsRegistry, t } from '@superset-ui/core';
+import { t } from '@apache-superset/core/translation';
+import { getExtensionsRegistry } from '@superset-ui/core';
 import { Dataset, isTemporalColumn } from '@superset-ui/chart-controls';
 import DateFilterControl from 'src/explore/components/controls/DateFilterControl/DateFilterLabel';
 import ControlHeader from 'src/explore/components/ControlHeader';
+import { useExploreTimeRangeLimits } from 'src/explore/components/controls/DateFilterControl/ExploreTimeRangeLimitsContext';
 
 interface DatePickerInFilterProps {
-  columnName: string;
+  columnName?: string;
   timeRange?: string;
   datasource: Dataset;
   onChange: (columnName: string, timeRange: string) => void;
@@ -36,7 +38,8 @@ export const useDatePickerInAdhocFilter = ({
   datasource,
   onChange,
 }: DatePickerInFilterProps): ReactElement | undefined => {
-  const onTimeRangeChange = (val: string) => onChange(columnName, val);
+  const onTimeRangeChange = (val: string) => onChange(columnName ?? '', val);
+  const timeRangeLimits = useExploreTimeRangeLimits();
 
   const extensionsRegistry = getExtensionsRegistry();
 
@@ -45,13 +48,14 @@ export const useDatePickerInAdhocFilter = ({
   );
   const DateFilterComponent = DateFilterControlExtension ?? DateFilterControl;
 
-  return isTemporalColumn(columnName, datasource) ? (
+  return columnName && isTemporalColumn(columnName, datasource) ? (
     <>
       <ControlHeader label={t('Time Range')} />
       <DateFilterComponent
         value={timeRange}
         name="time_range"
         onChange={onTimeRangeChange}
+        {...(timeRangeLimits && { timeRangeLimits })}
       />
     </>
   ) : undefined;

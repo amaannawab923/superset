@@ -18,7 +18,7 @@
 """Unit tests for Superset"""
 
 import pytest
-import prison
+import rison
 from datetime import datetime
 from freezegun import freeze_time
 from sqlalchemy.sql import func
@@ -29,7 +29,7 @@ from superset.models.core import CssTemplate
 from superset.utils.database import get_example_database  # noqa: F401
 from superset.utils import json
 
-from tests.integration_tests.base_tests import SupersetTestCase
+from tests.integration_tests.base_tests import capture_statements, SupersetTestCase
 from tests.integration_tests.constants import ADMIN_USERNAME
 
 CSS_TEMPLATES_FIXTURE_COUNT = 5
@@ -100,6 +100,27 @@ class TestCssTemplateApi(SupersetTestCase):
         assert ["first_name", "id", "last_name"] == changed_by_columns
 
     @pytest.mark.usefixtures("create_css_templates")
+    def test_get_list_css_template_statement_count_is_per_page(self):
+        """
+        CSS Template API: Test get list does not run a statement per row
+        """
+        self.login(ADMIN_USERNAME)
+
+        def get_list(page_size: int):
+            query = {"page_size": page_size}
+            return self.client.get(f"api/v1/css_template/?q={rison.dumps(query)}")
+
+        get_list(1)
+        counts = {}
+        for page_size in (1, CSS_TEMPLATES_FIXTURE_COUNT):
+            with capture_statements() as statements:
+                rv = get_list(page_size)
+            assert rv.status_code == 200
+            assert len(json.loads(rv.data.decode("utf-8"))["result"]) == page_size
+            counts[page_size] = len(statements)
+        assert counts[1] == counts[CSS_TEMPLATES_FIXTURE_COUNT]
+
+    @pytest.mark.usefixtures("create_css_templates")
     def test_get_list_sort_css_template(self):
         """
         CSS Template API: Test get list and sort CSS Template
@@ -111,7 +132,7 @@ class TestCssTemplateApi(SupersetTestCase):
         )
         self.login(ADMIN_USERNAME)
         query_string = {"order_column": "template_name", "order_direction": "asc"}
-        uri = f"api/v1/css_template/?q={prison.dumps(query_string)}"
+        uri = f"api/v1/css_template/?q={rison.dumps(query_string)}"
         rv = self.get_assert_metric(uri, "get_list")
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
@@ -138,7 +159,7 @@ class TestCssTemplateApi(SupersetTestCase):
                 }
             ],
         }
-        uri = f"api/v1/css_template/?q={prison.dumps(query_string)}"
+        uri = f"api/v1/css_template/?q={rison.dumps(query_string)}"
         rv = self.get_assert_metric(uri, "get_list")
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
@@ -158,7 +179,7 @@ class TestCssTemplateApi(SupersetTestCase):
                 }
             ],
         }
-        uri = f"api/v1/css_template/?q={prison.dumps(query_string)}"
+        uri = f"api/v1/css_template/?q={rison.dumps(query_string)}"
         rv = self.get_assert_metric(uri, "get_list")
         assert rv.status_code == 200
         data = json.loads(rv.data.decode("utf-8"))
@@ -179,13 +200,14 @@ class TestCssTemplateApi(SupersetTestCase):
         """
         self.login(ADMIN_USERNAME)
         params = {"keys": ["permissions"]}
-        uri = f"api/v1/css_template/_info?q={prison.dumps(params)}"
+        uri = f"api/v1/css_template/_info?q={rison.dumps(params)}"
         rv = self.get_assert_metric(uri, "info")
         data = json.loads(rv.data.decode("utf-8"))
         assert rv.status_code == 200
         assert "can_read" in data["permissions"]
         assert "can_write" in data["permissions"]
-        assert len(data["permissions"]) == 2
+        assert "can_export" in data["permissions"]
+        assert len(data["permissions"]) == 3
 
     @pytest.mark.usefixtures("create_css_templates")
     def test_get_css_template(self):
@@ -339,7 +361,7 @@ class TestCssTemplateApi(SupersetTestCase):
         css_template_ids = [css_template.id for css_template in css_templates]
 
         self.login(ADMIN_USERNAME)
-        uri = f"api/v1/css_template/?q={prison.dumps(css_template_ids)}"
+        uri = f"api/v1/css_template/?q={rison.dumps(css_template_ids)}"
         rv = self.delete_assert_metric(uri, "bulk_delete")
         assert rv.status_code == 200
         response = json.loads(rv.data.decode("utf-8"))
@@ -359,7 +381,7 @@ class TestCssTemplateApi(SupersetTestCase):
         css_template_ids = [css_template.id]
 
         self.login(ADMIN_USERNAME)
-        uri = f"api/v1/css_template/?q={prison.dumps(css_template_ids)}"
+        uri = f"api/v1/css_template/?q={rison.dumps(css_template_ids)}"
         rv = self.delete_assert_metric(uri, "bulk_delete")
         assert rv.status_code == 200
         response = json.loads(rv.data.decode("utf-8"))
@@ -374,7 +396,7 @@ class TestCssTemplateApi(SupersetTestCase):
         """
         css_template_ids = [1, "a"]
         self.login(ADMIN_USERNAME)
-        uri = f"api/v1/css_template/?q={prison.dumps(css_template_ids)}"
+        uri = f"api/v1/css_template/?q={rison.dumps(css_template_ids)}"
         rv = self.delete_assert_metric(uri, "bulk_delete")
         assert rv.status_code == 400
 
@@ -387,6 +409,6 @@ class TestCssTemplateApi(SupersetTestCase):
 
         css_template_ids = [max_id + 1, max_id + 2]
         self.login(ADMIN_USERNAME)
-        uri = f"api/v1/css_template/?q={prison.dumps(css_template_ids)}"
+        uri = f"api/v1/css_template/?q={rison.dumps(css_template_ids)}"
         rv = self.delete_assert_metric(uri, "bulk_delete")
         assert rv.status_code == 404

@@ -16,7 +16,9 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { t } from '@apache-superset/core/translation';
 import {
+  BRAND_COLOR,
   extractTimegrain,
   getNumberFormatter,
   NumberFormats,
@@ -24,12 +26,16 @@ import {
   getXAxisLabel,
   Metric,
   getValueFormatter,
-  t,
   tooltipHtml,
 } from '@superset-ui/core';
-import { GenericDataType } from '@apache-superset/core/api/core';
+import { GenericDataType } from '@apache-superset/core/common';
 import { EChartsCoreOption, graphic } from 'echarts/core';
-import { aggregationChoices } from '@superset-ui/chart-controls';
+import {
+  aggregationChoices,
+  DEFAULT_NUMBER_FORMAT,
+} from '@superset-ui/chart-controls';
+import { TIMESERIES_CONSTANTS } from '../../constants';
+import { getXAxisFormatter } from '../../utils/formatters';
 import {
   BigNumberVizProps,
   BigNumberDatum,
@@ -81,7 +87,11 @@ export default function transformProps(
     hooks,
     inContextMenu,
     theme,
-    datasource: { currencyFormats = {}, columnFormats = {} },
+    datasource: {
+      currencyFormats = {},
+      columnFormats = {},
+      currencyCodeColumn,
+    },
   } = chartProps;
   const {
     colorPicker,
@@ -103,15 +113,23 @@ export default function transformProps(
     yAxisFormat,
     currencyFormat,
     timeRangeFixed,
+    showXAxis = false,
+    showXAxisMinMaxLabels = false,
+    showYAxis = false,
+    showYAxisMinMaxLabels = false,
+    headerAlignment,
   } = formData;
   const granularity = extractTimegrain(rawFormData);
-  const {
-    data = [],
-    colnames = [],
-    coltypes = [],
-    from_dttm: fromDatetime,
-    to_dttm: toDatetime,
-  } = queriesData[0];
+  const [
+    {
+      data = [],
+      colnames = [],
+      coltypes = [],
+      from_dttm: fromDatetime,
+      to_dttm: toDatetime,
+      detected_currency: detectedCurrency,
+    },
+  ] = queriesData;
 
   const aggregatedQueryData = queriesData.length > 1 ? queriesData[1] : null;
 
@@ -124,13 +142,18 @@ export default function transformProps(
   const refs: Refs = {};
   const metricName = getMetricLabel(metric);
   const metrics = chartProps.datasource?.metrics || [];
-  const originalLabel = getOriginalLabel(metric, metrics);
+  const originalLabel = getOriginalLabel(
+    metric,
+    metrics,
+    chartProps.datasource?.verboseMap,
+  );
   const showMetricName = chartProps.rawFormData?.show_metric_name ?? false;
   const compareLag = Number(compareLag_) || 0;
   let formattedSubheader = subheader;
 
-  const { r, g, b } = colorPicker;
-  const mainColor = `rgb(${r}, ${g}, ${b})`;
+  const mainColor = colorPicker
+    ? `rgb(${colorPicker.r}, ${colorPicker.g}, ${colorPicker.b})`
+    : undefined;
 
   const xAxisLabel = getXAxisLabel(rawFormData) as string;
   let trendLineData: TimeSeriesDatum[] | undefined;
@@ -153,7 +176,7 @@ export default function transformProps(
       .sort((a, b) => (a[0] !== null && b[0] !== null ? b[0] - a[0] : 0));
   }
   if (sortedData.length > 0) {
-    timestamp = sortedData[0][0];
+    [[timestamp]] = sortedData;
 
     // Raw aggregation uses server-side data, all others use client-side
     if (aggregation === 'raw' && hasAggregatedData && aggregatedData) {
@@ -189,8 +212,8 @@ export default function transformProps(
   if (compareLag > 0 && sortedData.length > 0) {
     const compareIndex = compareLag;
     if (compareIndex < sortedData.length) {
-      const compareFromValue = sortedData[compareIndex][1];
-      const compareToValue = sortedData[0][1];
+      const [, compareFromValue] = sortedData[compareIndex];
+      const [[, compareToValue]] = sortedData;
       // compare values must both be non-nulls
       if (compareToValue !== null && compareFromValue !== null) {
         percentChange = compareFromValue
@@ -204,10 +227,13 @@ export default function transformProps(
     }
   }
 
-  if (data.length > 0) {
-    const reversedData = [...sortedData].reverse();
-    // @ts-ignore
-    trendLineData = showTrendLine ? reversedData : undefined;
+  if (data.length > 0 && showTrendLine) {
+    // Filter out entries with null timestamps and reverse for chronological order
+    // TimeSeriesDatum requires [number, number | null] - timestamp must be non-null
+    const validData = sortedData.filter(
+      (d): d is [number, number | null] => d[0] !== null,
+    );
+    trendLineData = [...validData].reverse();
   }
 
   let className = '';
@@ -234,21 +260,6 @@ export default function transformProps(
     metricEntry?.d3format,
   );
 
-  const numberFormatter = getValueFormatter(
-    metric,
-    currencyFormats,
-    columnFormats,
-    metricEntry?.d3format || yAxisFormat,
-    currencyFormat,
-  );
-
-  const headerFormatter =
-    metricColtype === GenericDataType.Temporal ||
-    metricColtype === GenericDataType.String ||
-    forceTimestampFormatting
-      ? formatTime
-      : numberFormatter;
-
   if (trendLineData && timeRangeFixed && fromDatetime) {
     const toDatetimeOrToday = toDatetime ?? Date.now();
     if (!trendLineData[0][0] || trendLineData[0][0] > fromDatetime) {
@@ -262,6 +273,32 @@ export default function transformProps(
     }
   }
 
+  const numberFormatter = getValueFormatter(
+    metric,
+    currencyFormats,
+    columnFormats,
+    (yAxisFormat && yAxisFormat !== DEFAULT_NUMBER_FORMAT
+      ? yAxisFormat
+      : metricEntry?.d3format || yAxisFormat) || undefined,
+    currencyFormat,
+    undefined,
+    data,
+    currencyCodeColumn,
+    detectedCurrency,
+  );
+  const xAxisFormatter = getXAxisFormatter(timeFormat);
+  const yAxisFormatter =
+    metricColtype === GenericDataType.Temporal ||
+    metricColtype === GenericDataType.String ||
+    forceTimestampFormatting
+      ? formatTime
+      : numberFormatter;
+
+  const lineWidth = 2;
+  // Pad the grid by half the stroke width so the trendline isn't clipped at
+  // the edges of the chart area (the stroke extends beyond the data point).
+  const strokePad = lineWidth / 2;
+
   const echartOptions: EChartsCoreOption = trendLineData
     ? {
         series: [
@@ -272,12 +309,15 @@ export default function transformProps(
             symbol: 'circle',
             symbolSize: 10,
             showSymbol: false,
-            color: mainColor,
+            color: mainColor ?? BRAND_COLOR,
+            lineStyle: {
+              width: lineWidth,
+            },
             areaStyle: {
               color: new graphic.LinearGradient(0, 0, 0, 1, [
                 {
                   offset: 0,
-                  color: mainColor,
+                  color: mainColor ?? BRAND_COLOR,
                 },
                 {
                   offset: 1,
@@ -288,21 +328,49 @@ export default function transformProps(
           },
         ],
         xAxis: {
-          min: trendLineData[0][0],
-          max: trendLineData[trendLineData.length - 1][0],
-          show: false,
-          type: 'value',
+          type: 'time',
+          show: showXAxis,
+          splitLine: {
+            show: false,
+          },
+          axisLabel: {
+            hideOverlap: true,
+            formatter: xAxisFormatter,
+            alignMinLabel: 'left',
+            alignMaxLabel: 'right',
+            showMinLabel: showXAxisMinMaxLabels,
+            showMaxLabel: showXAxisMinMaxLabels,
+          },
         },
         yAxis: {
+          type: 'value',
+          show: showYAxis,
           scale: !startYAxisAtZero,
-          show: false,
+          splitLine: {
+            show: false,
+          },
+          axisLabel: {
+            hideOverlap: true,
+            formatter: yAxisFormatter,
+            showMinLabel: showYAxisMinMaxLabels,
+            showMaxLabel: showYAxisMinMaxLabels,
+          },
         },
-        grid: {
-          left: 0,
-          right: 0,
-          top: 0,
-          bottom: 0,
-        },
+        grid:
+          showXAxis || showYAxis
+            ? {
+                containLabel: true,
+                bottom: TIMESERIES_CONSTANTS.gridOffsetBottom,
+                left: TIMESERIES_CONSTANTS.gridOffsetLeft,
+                right: TIMESERIES_CONSTANTS.gridOffsetRight,
+                top: TIMESERIES_CONSTANTS.gridOffsetTop,
+              }
+            : {
+                bottom: strokePad,
+                left: strokePad,
+                right: strokePad,
+                top: strokePad,
+              },
         tooltip: {
           ...getDefaultTooltip(refs),
           show: !inContextMenu,
@@ -314,7 +382,7 @@ export default function transformProps(
                   metricName,
                   params[0].data[1] === null
                     ? t('N/A')
-                    : headerFormatter.format(params[0].data[1]),
+                    : yAxisFormatter.format(params[0].data[1]),
                 ],
               ],
               formatTime(params[0].data[0]),
@@ -326,6 +394,7 @@ export default function transformProps(
             description: `Big number visualization ${subheader}`,
           },
         },
+        useUTC: true,
       }
     : {};
 
@@ -335,10 +404,10 @@ export default function transformProps(
     width,
     height,
     bigNumber,
-    // @ts-ignore
+    // @ts-expect-error
     bigNumberFallback,
     className,
-    headerFormatter,
+    headerFormatter: yAxisFormatter,
     formatTime,
     formData,
     metricName: originalLabel,
@@ -359,5 +428,6 @@ export default function transformProps(
     onContextMenu,
     xValueFormatter: formatTime,
     refs,
+    headerAlignment,
   };
 }

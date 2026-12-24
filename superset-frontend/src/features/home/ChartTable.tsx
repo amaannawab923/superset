@@ -17,7 +17,7 @@
  * under the License.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { t } from '@superset-ui/core';
+import { t } from '@apache-superset/core/translation';
 import {
   useChartEditModal,
   useFavoriteStatus,
@@ -32,7 +32,7 @@ import withToasts from 'src/components/MessageToasts/withToasts';
 import { useHistory } from 'react-router-dom';
 import { Filter, TableTab } from 'src/views/CRUD/types';
 import PropertiesModal from 'src/explore/components/PropertiesModal';
-import { User } from 'src/types/bootstrapTypes';
+import { UserWithPermissionsAndRoles } from 'src/types/bootstrapTypes';
 import {
   CardContainer,
   getFilterValues,
@@ -40,12 +40,13 @@ import {
 } from 'src/views/CRUD/utils';
 import { LoadingCards } from 'src/pages/Home';
 import ChartCard from 'src/features/charts/ChartCard';
-import Chart from 'src/types/Chart';
+import { Chart } from 'src/types/Chart';
 import handleResourceExport from 'src/utils/export';
 import { Loading } from '@superset-ui/core/components';
 import { ErrorBoundary } from 'src/components';
 import { Icons } from '@superset-ui/core/components/Icons';
 import { navigateTo } from 'src/utils/navigationUtils';
+import { SKIP_LIST_VIEW_STATE_RESTORE } from 'src/components/ListView/useListViewStatePersistence';
 import EmptyState from './EmptyState';
 import { WelcomeTable } from './types';
 import SubMenu from './SubMenu';
@@ -53,12 +54,13 @@ import SubMenu from './SubMenu';
 interface ChartTableProps {
   addDangerToast: (message: string) => void;
   addSuccessToast: (message: string) => void;
-  user?: User;
+  user?: UserWithPermissionsAndRoles;
   mine: Array<any>;
   showThumbnails: boolean;
   otherTabData?: Array<object>;
   otherTabFilters: Filter[];
   otherTabTitle: string;
+  onActivityRefresh?: () => void;
 }
 
 function ChartTable({
@@ -70,6 +72,7 @@ function ChartTable({
   otherTabData,
   otherTabFilters,
   otherTabTitle,
+  onActivityRefresh,
 }: ChartTableProps) {
   const history = useHistory();
   const initialTab = getItem(
@@ -94,6 +97,10 @@ function ChartTable({
     [],
     false,
   );
+  const handleRefreshData = (config?: Parameters<typeof refreshData>[0]) => {
+    refreshData(config);
+    onActivityRefresh?.();
+  };
 
   const chartIds = useMemo(() => charts.map(c => c.id), [charts]);
   const [saveFavoriteStatus, favoriteStatus] = useFavoriteStatus(
@@ -112,18 +119,26 @@ function ChartTable({
   const [preparingExport, setPreparingExport] = useState<boolean>(false);
   const [loaded, setLoaded] = useState<boolean>(false);
 
-  const getData = (tab: TableTab) =>
-    fetchData({
-      pageIndex: 0,
-      pageSize: PAGE_SIZE,
-      sortBy: [
-        {
-          id: 'changed_on_delta_humanized',
-          desc: true,
-        },
-      ],
-      filters: getFilterValues(tab, WelcomeTable.Charts, user, otherTabFilters),
-    });
+  const getChartFetchDataConfig = (tab: TableTab) => ({
+    pageIndex: 0,
+    pageSize: PAGE_SIZE,
+    sortBy: [
+      {
+        id: 'changed_on_delta_humanized',
+        desc: true,
+      },
+    ],
+    filters: getFilterValues(tab, WelcomeTable.Charts, user, otherTabFilters),
+  });
+
+  const getData = (tab: TableTab) => fetchData(getChartFetchDataConfig(tab));
+
+  // handleChartDelete refreshes non-Mine tabs through getData rather than
+  // refreshData, so the activity feed needs notifying on that path too.
+  const handleGetData = (tab: TableTab) => {
+    getData(tab);
+    onActivityRefresh?.();
+  };
 
   useEffect(() => {
     if (loaded || activeTab === TableTab.Favorite) {
@@ -214,7 +229,7 @@ function ChartTable({
                       'Yes',
                     )},value:!t))`
                   : '/chart/list/';
-              history.push(target);
+              history.push(target, SKIP_LIST_VIEW_STATE_RESTORE);
             },
           },
         ]}
@@ -227,13 +242,14 @@ function ChartTable({
               openChartEditModal={openChartEditModal}
               chartFilter={activeTab}
               chart={e}
-              userId={user?.userId}
+              user={user}
               hasPerm={hasPerm}
               showThumbnails={showThumbnails}
               bulkSelectEnabled={bulkSelectEnabled}
-              refreshData={refreshData}
+              refreshData={handleRefreshData}
               addDangerToast={addDangerToast}
               addSuccessToast={addSuccessToast}
+              getData={handleGetData}
               favoriteStatus={favoriteStatus[e.id]}
               saveFavoriteStatus={saveFavoriteStatus}
               handleBulkChartExport={handleBulkChartExport}

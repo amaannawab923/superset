@@ -18,15 +18,29 @@
  */
 /* eslint camelcase: 0 */
 import rison from 'rison';
+import { clearDataMask } from 'src/dataMask/actions';
 import { Dataset } from '@superset-ui/chart-controls';
-import { t, SupersetClient, QueryFormData } from '@superset-ui/core';
+import { t } from '@apache-superset/core/translation';
+import { SupersetClient, QueryFormData } from '@superset-ui/core';
 import { Dispatch } from 'redux';
 import {
   addDangerToast,
   toastActions,
 } from 'src/components/MessageToasts/actions';
 import { Slice } from 'src/types/Chart';
-import { SaveActionType } from 'src/explore/types';
+import {
+  CompatibilityResult,
+  ExplorePageState,
+  SaveActionType,
+} from 'src/explore/types';
+
+export const RESET_SEMANTIC_SELECTIONS = 'RESET_SEMANTIC_SELECTIONS';
+export function resetSemanticSelections(sliceId?: number) {
+  return (dispatch: Dispatch) => {
+    if (sliceId !== undefined) dispatch(clearDataMask(sliceId));
+    dispatch({ type: RESET_SEMANTIC_SELECTIONS });
+  };
+}
 
 export const UPDATE_FORM_DATA_BY_DATASOURCE = 'UPDATE_FORM_DATA_BY_DATASOURCE';
 export function updateFormDataByDatasource(
@@ -97,8 +111,23 @@ export function setControlValue(
   controlName: string,
   value: any,
   validationErrors?: any[],
+  options?: {
+    /**
+     * Marks a dispatch that no user gesture produced — effects rewriting
+     * transferred controls, derived values set alongside another control,
+     * and similar. The version-history session log skips these so an
+     * untouched chart never reports unsaved changes the user didn't make.
+     */
+    programmatic?: boolean;
+  },
 ) {
-  return { type: SET_FIELD_VALUE, controlName, value, validationErrors };
+  return {
+    type: SET_FIELD_VALUE,
+    controlName,
+    value,
+    validationErrors,
+    programmatic: options?.programmatic ?? false,
+  };
 }
 
 export const SET_EXPLORE_CONTROLS = 'UPDATE_EXPLORE_CONTROLS';
@@ -152,6 +181,152 @@ export function setForceQuery(force: boolean) {
   };
 }
 
+export const UPDATE_EXPLORE_CHART_STATE = 'UPDATE_EXPLORE_CHART_STATE';
+export function updateExploreChartState(
+  chartId: number,
+  chartState: Record<string, unknown>,
+) {
+  return {
+    type: UPDATE_EXPLORE_CHART_STATE,
+    chartId,
+    chartState,
+    lastModified: Date.now(),
+  };
+}
+
+export const SET_COMPATIBILITY = 'SET_COMPATIBILITY';
+export function setCompatibility(compatibility: CompatibilityResult) {
+  return { type: SET_COMPATIBILITY, compatibility };
+}
+
+// setTimeout delays are limited to a signed 32-bit integer in milliseconds.
+const MAX_TIMEOUT_DELAY_MS = 2_147_483_647;
+
+let compatibilityRequestSeq = 0;
+let compatibilityExpiry: ReturnType<typeof setTimeout> | undefined;
+
+/** Cancel both pending authority and replies when Explore leaves this selection. */
+export function resetCompatibility() {
+  compatibilityRequestSeq += 1;
+  clearTimeout(compatibilityExpiry);
+  compatibilityExpiry = undefined;
+  return setCompatibility({ status: 'idle' });
+}
+
+/**
+ * Fetch compatible metrics and dimensions for the current selection.
+ *
+ * Only fires for semantic views — SQL datasets always have full compatibility
+ * so we short-circuit to `null` (no filtering) for everything else.
+ *
+ * Covers both real-time selection changes (M3) and saved-chart loading (M4):
+ * call this thunk on mount as well as whenever the metric / dimension
+ * selection changes in Explore.
+ */
+export function fetchCompatibility(
+  datasourceType: string,
+  datasourceId: number,
+  selectedMetrics: string[],
+  selectedDimensions: string[],
+) {
+  return async (
+    dispatch: Dispatch,
+    getState?: () => {
+      explore: Pick<ExplorePageState['explore'], 'compatibility'>;
+    },
+  ) => {
+    resetCompatibility();
+    const requestSeq = compatibilityRequestSeq;
+
+    if (datasourceType !== 'semantic_view') {
+      if (getState?.().explore.compatibility?.status !== 'idle') {
+        dispatch(setCompatibility({ status: 'idle' }));
+      }
+      return;
+    }
+
+    dispatch(setCompatibility({ status: 'loading' }));
+    const startedAt = performance.now();
+
+    try {
+      const { json } = await SupersetClient.post({
+        endpoint: `/api/v1/datasource/${datasourceType}/${datasourceId}/compatible`,
+        jsonPayload: {
+          selected_metrics: selectedMetrics,
+          selected_dimensions: selectedDimensions,
+          // Leave grains unpinned so the response can offer alternative buckets.
+          // Execution validates the selected grain; these picker suggestions
+          // intentionally describe the member combination, not a fixed bucket.
+        },
+      });
+      if (requestSeq !== compatibilityRequestSeq) {
+        return;
+      }
+      const evidence = json.result.compatibility_evidence;
+      let remaining: number | undefined;
+      if (
+        Object.prototype.hasOwnProperty.call(
+          json.result,
+          'compatibility_evidence',
+        )
+      ) {
+        remaining =
+          evidence?.format_version === 1 &&
+          ['known', 'partial'].includes(evidence.quality) &&
+          typeof evidence.metadata_generation === 'string' &&
+          evidence.metadata_generation.length > 0 &&
+          Number.isFinite(evidence.valid_for_ms) &&
+          evidence.valid_for_ms > 0
+            ? Math.min(
+                evidence.valid_for_ms - (performance.now() - startedAt),
+                MAX_TIMEOUT_DELAY_MS,
+              )
+            : 0;
+        if (remaining <= 0) {
+          dispatch(
+            setCompatibility({
+              status: 'unknown',
+              dimensionSupport: json.result.dimension_support,
+            }),
+          );
+          return;
+        }
+      }
+      dispatch(
+        setCompatibility({
+          status: 'verified',
+          metrics: json.result.compatible_metrics ?? [],
+          dimensions: json.result.compatible_dimensions ?? [],
+          dimensionSupport: json.result.dimension_support,
+          ...(remaining === undefined
+            ? {}
+            : { expiresAt: performance.now() + remaining }),
+        }),
+      );
+      if (remaining !== undefined) {
+        compatibilityExpiry = setTimeout(() => {
+          if (requestSeq === compatibilityRequestSeq) {
+            dispatch(
+              setCompatibility({
+                status: 'unknown',
+                dimensionSupport: json.result.dimension_support,
+              }),
+            );
+          }
+        }, remaining);
+      }
+    } catch {
+      // A failed request must stay distinguishable from loading and from a
+      // valid empty result; consumers fall back to no filtering so the user
+      // is never blocked.
+      if (requestSeq !== compatibilityRequestSeq) {
+        return;
+      }
+      dispatch(setCompatibility({ status: 'failed' }));
+    }
+  };
+}
+
 export const SET_STASH_FORM_DATA = 'SET_STASH_FORM_DATA';
 export function setStashFormData(
   isHidden: boolean,
@@ -180,6 +355,7 @@ export function syncDatasourceMetadata(datasource: Dataset) {
 }
 
 export const exploreActions = {
+  resetSemanticSelections,
   ...toastActions,
   fetchDatasourcesStarted,
   fetchDatasourcesSucceeded,
@@ -194,6 +370,8 @@ export const exploreActions = {
   sliceUpdated,
   setForceQuery,
   syncDatasourceMetadata,
+  fetchCompatibility,
+  resetCompatibility,
 };
 
 export type ExploreActions = typeof exploreActions;

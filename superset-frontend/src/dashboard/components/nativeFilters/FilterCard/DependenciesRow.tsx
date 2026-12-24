@@ -18,8 +18,9 @@
  */
 import { memo, useCallback, useMemo } from 'react';
 import { useDispatch } from 'react-redux';
-import { t, useTruncation } from '@superset-ui/core';
-import { css, useTheme } from '@apache-superset/core/ui';
+import { t } from '@apache-superset/core/translation';
+import { useTruncation } from '@superset-ui/core';
+import { css, useTheme } from '@apache-superset/core/theme';
 import { Icons } from '@superset-ui/core/components/Icons';
 import { setDirectPathToChild } from 'src/dashboard/actions/dashboardState';
 import { List } from '@superset-ui/core/components/List';
@@ -33,6 +34,7 @@ import {
 import { useFilterDependencies } from './useFilterDependencies';
 import { DependencyValueProps, FilterCardRowProps } from './types';
 import { TooltipWithTruncation } from './TooltipWithTruncation';
+import { getFilterDisplayName } from '../utils';
 
 const DependencyValue = ({
   dependency,
@@ -45,8 +47,8 @@ const DependencyValue = ({
   return (
     <span>
       {hasSeparator && <span>, </span>}
-      <DependencyItem role="button" onClick={handleClick} tabIndex={0}>
-        {dependency.name}
+      <DependencyItem type="button" onClick={handleClick}>
+        {getFilterDisplayName(dependency)}
       </DependencyItem>
     </span>
   );

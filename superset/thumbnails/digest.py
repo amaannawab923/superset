@@ -20,21 +20,25 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from flask import current_app as app
+from flask import current_app as app, has_request_context, request
 
 from superset import security_manager
 from superset.tasks.exceptions import ExecutorNotFoundError
 from superset.tasks.types import ExecutorType
 from superset.tasks.utils import get_current_user, get_executor
 from superset.utils.core import override_user
-from superset.utils.hashing import md5_sha_from_str
+from superset.utils.hashing import hash_from_str
 
 if TYPE_CHECKING:
+    from flask_appbuilder.security.sqla.models import User
+
     from superset.connectors.sqla.models import BaseDatasource, SqlaTable
     from superset.models.dashboard import Dashboard
     from superset.models.slice import Slice
 
 logger = logging.getLogger(__name__)
+
+_EXECUTOR_USER_CACHE_KEY = "superset.thumbnail_executor_users"
 
 
 def _adjust_string_for_executor(
@@ -53,6 +57,27 @@ def _adjust_string_for_executor(
     return unique_string
 
 
+def _find_executor_user(executor: str) -> User | None:
+    """
+    Look up the executor's user, once per request.
+
+    List endpoints compute a digest for every row, and every row usually has
+    the same executor, so the lookup result is kept on the request's WSGI
+    environ (not ``g``, which can outlive a request when an outer app context
+    is pushed) for the rest of the request. Outside a request the lookup is
+    not cached.
+    """
+    if not has_request_context():
+        return security_manager.find_user(executor)
+
+    cache: dict[str, User | None] = request.environ.setdefault(
+        _EXECUTOR_USER_CACHE_KEY, {}
+    )
+    if executor not in cache:
+        cache[executor] = security_manager.find_user(executor)
+    return cache[executor]
+
+
 def _adjust_string_with_rls(
     unique_string: str,
     datasources: list[SqlaTable | None] | set[BaseDatasource],
@@ -61,20 +86,34 @@ def _adjust_string_with_rls(
     """
     Add the RLS filters to the unique string based on current executor.
     """
-    user = (
-        security_manager.find_user(executor)
-        or security_manager.get_current_guest_user_if_guest()
+
+    # Prefer the ambient guest user (the actual requesting principal) over a
+    # DB-user lookup by username: for guest requests `executor` is the
+    # token-supplied username, which can collide with a real DB username. If
+    # find_user() were tried first, a collision would compute RLS under the
+    # unrelated DB user's identity, and the token's own per-token rls claims
+    # (surfaced via get_guest_rls_filters(), which reads the ambient guest
+    # user installed by override_user() below) would never enter the digest --
+    # letting two guest tokens with the same username but different rls
+    # collide on one cache entry.
+    user = security_manager.get_current_guest_user_if_guest() or _find_executor_user(
+        executor
     )
 
     if user:
         stringified_rls = ""
         with override_user(user):
-            for datasource in datasources:
-                if (
-                    datasource
-                    and hasattr(datasource, "is_rls_supported")
-                    and datasource.is_rls_supported
-                ):
+            # Prefetch RLS filters for all datasources in a single batch query
+            table_ids = [
+                datasource.id
+                for datasource in datasources
+                if datasource and getattr(datasource, "is_rls_supported", False)
+            ]
+            if table_ids:
+                security_manager.prefetch_rls_filters(table_ids)
+
+            for datasource in sorted(datasources, key=lambda d: d.id if d else -1):
+                if datasource and getattr(datasource, "is_rls_supported", False):
                     rls_filters = datasource.get_sqla_row_level_filters()
 
                     if len(rls_filters) > 0:
@@ -90,21 +129,39 @@ def _adjust_string_with_rls(
     return unique_string
 
 
-def get_dashboard_digest(dashboard: Dashboard) -> str | None:
+def _get_thumbnail_executor(
+    model: Dashboard | Slice,
+) -> tuple[ExecutorType, str] | None:
+    """
+    Resolve the thumbnail executor, keying an embedded guest on itself when
+    ``CURRENT_USER`` cannot resolve from its username (guest tokens may carry
+    an empty one), so the guest's row level rules still enter the digest.
+    """
+    executors = app.config["THUMBNAIL_EXECUTORS"]
     try:
-        executor_type, executor = get_executor(
-            executors=app.config["THUMBNAIL_EXECUTORS"],
-            model=dashboard,
+        return get_executor(
+            executors=executors,
+            model=model,
             current_user=get_current_user(),
         )
     except ExecutorNotFoundError:
+        if ExecutorType.CURRENT_USER in executors and (
+            guest := security_manager.get_current_guest_user_if_guest()
+        ):
+            return ExecutorType.CURRENT_USER, guest.username
         return None
+
+
+def get_dashboard_digest(dashboard: Dashboard) -> str | None:
+    if not (chosen := _get_thumbnail_executor(dashboard)):
+        return None
+    executor_type, executor = chosen
 
     if func := app.config["THUMBNAIL_DASHBOARD_DIGEST_FUNC"]:
         return func(dashboard, executor_type, executor)
 
     unique_string = (
-        f"{dashboard.id}\n{dashboard.charts}\n{dashboard.position_json}\n"
+        f"{dashboard.id}\n{sorted(dashboard.charts)}\n{dashboard.position_json}\n"
         f"{dashboard.css}\n{dashboard.json_metadata}"
     )
 
@@ -113,24 +170,19 @@ def get_dashboard_digest(dashboard: Dashboard) -> str | None:
         unique_string, dashboard.datasources, executor
     )
 
-    return md5_sha_from_str(unique_string)
+    return hash_from_str(unique_string)
 
 
 def get_chart_digest(chart: Slice) -> str | None:
-    try:
-        executor_type, executor = get_executor(
-            executors=app.config["THUMBNAIL_EXECUTORS"],
-            model=chart,
-            current_user=get_current_user(),
-        )
-    except ExecutorNotFoundError:
+    if not (chosen := _get_thumbnail_executor(chart)):
         return None
+    executor_type, executor = chosen
 
     if func := app.config["THUMBNAIL_CHART_DIGEST_FUNC"]:
         return func(chart, executor_type, executor)
 
     unique_string = f"{chart.params or ''}.{executor}"
     unique_string = _adjust_string_for_executor(unique_string, executor_type, executor)
-    unique_string = _adjust_string_with_rls(unique_string, [chart.datasource], executor)
+    unique_string = _adjust_string_with_rls(unique_string, [chart.table], executor)
 
-    return md5_sha_from_str(unique_string)
+    return hash_from_str(unique_string)

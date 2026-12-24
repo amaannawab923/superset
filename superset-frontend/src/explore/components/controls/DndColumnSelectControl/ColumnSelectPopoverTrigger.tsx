@@ -19,16 +19,20 @@
 import { useCallback, useEffect, useMemo, useState, ReactNode } from 'react';
 import { useSelector } from 'react-redux';
 
+import { t } from '@apache-superset/core/translation';
 import {
   AdhocColumn,
-  t,
   isAdhocColumn,
   Metric,
   QueryFormMetric,
 } from '@superset-ui/core';
-import { ColumnMeta, isColumnMeta } from '@superset-ui/chart-controls';
+import { ColumnMeta, Dataset, isColumnMeta } from '@superset-ui/chart-controls';
 import { ExplorePopoverContent } from 'src/explore/components/ExploreContentPopover';
-import { SaveDatasetModal } from 'src/SqlLab/components/SaveDatasetModal';
+import {
+  ISaveableDatasource,
+  SaveDatasetModal,
+} from 'src/SqlLab/components/SaveDatasetModal';
+import { ExplorePageState } from 'src/explore/types';
 import ColumnSelectPopover from './ColumnSelectPopover';
 import { DndColumnSelectPopoverTitle } from './DndColumnSelectPopoverTitle';
 import ControlPopover from '../ControlPopover/ControlPopover';
@@ -49,21 +53,11 @@ interface ColumnSelectPopoverTriggerProps {
   disabledTabs?: Set<string>;
   metrics?: Metric[];
   selectedMetrics?: QueryFormMetric[];
+  popoverTitle?: ReactNode;
 }
 
-const ColumnSelectPopoverTriggerWrapper = (
-  props: ColumnSelectPopoverTriggerProps,
-) => {
-  const datasource = useSelector(
-    (state: any) => state?.explore?.datasource || null,
-  );
-
-  return <ColumnSelectPopoverTriggerInner {...props} datasource={datasource} />;
-};
-
-interface ColumnSelectPopoverTriggerInnerProps
-  extends ColumnSelectPopoverTriggerProps {
-  datasource?: any;
+interface ColumnSelectPopoverTriggerInnerProps extends ColumnSelectPopoverTriggerProps {
+  datasource?: Dataset | null;
 }
 
 const ColumnSelectPopoverTriggerInner = ({
@@ -77,6 +71,7 @@ const ColumnSelectPopoverTriggerInner = ({
   metrics,
   selectedMetrics,
   datasource,
+  popoverTitle: fixedPopoverTitle,
   ...props
 }: ColumnSelectPopoverTriggerInnerProps) => {
   const [popoverLabel, setPopoverLabel] = useState(defaultPopoverLabel);
@@ -170,6 +165,9 @@ const ColumnSelectPopoverTriggerInner = ({
   );
 
   const popoverTitle = useMemo(() => {
+    if (fixedPopoverTitle) {
+      return <span>{fixedPopoverTitle}</span>;
+    }
     if (disabledTabs?.has('saved') && disabledTabs?.has('sqlExpression')) {
       return <span>{t('Tooltip contents')}</span>;
     }
@@ -187,6 +185,7 @@ const ColumnSelectPopoverTriggerInner = ({
     onLabelChange,
     popoverLabel,
     disabledTabs,
+    fixedPopoverTitle,
   ]);
 
   return (
@@ -200,7 +199,9 @@ const ColumnSelectPopoverTriggerInner = ({
           modalDescription={t(
             'Save this query as a virtual dataset to continue exploring',
           )}
-          datasource={datasource}
+          // The explore datasource has always been forwarded here; the modal
+          // only reads the saveable subset of its fields.
+          datasource={datasource as unknown as ISaveableDatasource}
         />
       )}
       <ControlPopover
@@ -210,12 +211,27 @@ const ColumnSelectPopoverTriggerInner = ({
         open={visible}
         onOpenChange={handleTogglePopover}
         title={popoverTitle}
-        destroyTooltipOnHide
+        destroyOnHidden
       >
-        {children}
+        {/* Wrap in a span so the Popover can attach a ref without relying
+            on findDOMNode (deprecated in React 18+). It must be block-level:
+            a zero-height placeholder can collapse an inline wrapper to a point.
+            Block layout preserves the control width used by right placement,
+            without adding height. Nonempty block children need not collapse. */}
+        <span style={{ display: 'block' }}>{children}</span>
       </ControlPopover>
     </>
   );
+};
+
+const ColumnSelectPopoverTriggerWrapper = (
+  props: ColumnSelectPopoverTriggerProps,
+) => {
+  const datasource = useSelector<ExplorePageState, Dataset | null>(
+    state => state?.explore?.datasource || null,
+  );
+
+  return <ColumnSelectPopoverTriggerInner {...props} datasource={datasource} />;
 };
 
 export default ColumnSelectPopoverTriggerWrapper;

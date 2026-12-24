@@ -66,9 +66,11 @@ def port_translation_func(req: AdvancedDataTypeRequest) -> AdvancedDataTypeRespo
         "display_value": "",
         "valid_filter_operators": [
             FilterStringOperators.EQUALS,
+            FilterStringOperators.NOT_EQUALS,
             FilterStringOperators.GREATER_THAN_OR_EQUAL,
             FilterStringOperators.GREATER_THAN,
             FilterStringOperators.IN,
+            FilterStringOperators.NOT_IN,
             FilterStringOperators.LESS_THAN,
             FilterStringOperators.LESS_THAN_OR_EQUAL,
         ],
@@ -95,9 +97,9 @@ def port_translation_func(req: AdvancedDataTypeRequest) -> AdvancedDataTypeRespo
         else:
             resp["display_value"] = ", ".join(
                 map(  # noqa: C417
-                    lambda x: f"{x['start']} - {x['end']}"
-                    if isinstance(x, dict)
-                    else str(x),
+                    lambda x: (
+                        f"{x['start']} - {x['end']}" if isinstance(x, dict) else str(x)
+                    ),
                     resp["values"],
                 )
             )

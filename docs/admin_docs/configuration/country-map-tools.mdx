@@ -1,0 +1,49 @@
+---
+title: Country Map Tools
+sidebar_position: 10
+version: 1
+---
+
+import countriesData from '../../data/countries.json';
+
+# The Country Map Visualization
+
+The Country Map visualization allows you to plot lightweight choropleth maps of
+your countries by province, states, or other subdivision types. It does not rely
+on any third-party map services but would require you to provide the
+[ISO-3166-2](https://en.wikipedia.org/wiki/ISO_3166-2) codes of your country's
+top-level subdivisions. Comparing to a province or state's full names, the ISO
+code is less ambiguous and is unique to all regions in the world (except for [Madagascar](https://github.com/apache/superset/blob/master/superset-frontend/plugins/plugin-chart-country-map/src/countries/madagascar.geojson)).
+
+## Included Maps
+
+The current list of countries can be found in the src
+[plugin-chart-country-map/src/countries.ts](https://github.com/apache/superset/blob/master/superset-frontend/plugins/plugin-chart-country-map/src/countries.ts)
+
+The Country Maps visualization already ships with the maps for the following countries:
+
+<ul style={{ columns: 3 }}>
+  {countriesData.countries.map((country, index) => (
+    <li key={index}>{country}</li>
+  ))}
+</ul>
+
+## Adding a New Country
+
+To add a new country to the list, you'd have to edit files in
+[@superset-ui/plugin-chart-country-map](https://github.com/apache/superset/tree/master/superset-frontend/plugins/plugin-chart-country-map).
+
+1. Most countries need no correction at all - add the country's name to `COUNTRIES` in
+   [`scripts/maps/catalog.py`](https://github.com/apache/superset/blob/master/superset-frontend/plugins/plugin-chart-country-map/scripts/maps/catalog.py)
+   (plus a `COUNTRY_NAME_ALIASES` entry if its Natural Earth `admin` name differs) before writing anything else.
+2. If it needs a fix (a renamed region, a relocated territory, a replacement data source, ...),
+   add a module under [`scripts/maps/countries/`](https://github.com/apache/superset/tree/master/superset-frontend/plugins/plugin-chart-country-map/scripts/maps/countries) -
+   the existing modules there are the best reference for the pattern. Then import the module and add it to
+   `REGISTRY` in `scripts/maps/countries/__init__.py`; unregistered modules are ignored by the build.
+3. Install the Python geo stack (`pip install geopandas shapely matplotlib requests`), then regenerate the GeoJSON files, `countries.ts` and `docs/data/countries.json`:
+   `cd superset-frontend && npm run update-maps`. If you added a module in step 2, iterate on just that module with a rendered
+   preview via `python3 plugins/plugin-chart-country-map/scripts/build_maps.py --countries <NAME> --preview --out-dir /tmp/maps-preview`,
+   where `<NAME>` is the module's registered `NAME` (e.g. `south africa`); `--countries` only accepts registered module names, so a country added just to `COUNTRIES` needs the full build.
+4. Install superset-frontend dependencies: `cd superset-frontend && npm install`
+5. Verify your countries in Superset plugins storybook: `npm run plugins:storybook`.
+6. Build and install Superset from source code.

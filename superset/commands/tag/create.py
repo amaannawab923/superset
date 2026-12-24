@@ -18,14 +18,22 @@ import logging
 from functools import partial
 from typing import Any
 
+from jinja2.exceptions import TemplateError
+
 from superset import security_manager
 from superset.commands.base import BaseCommand, CreateMixin
 from superset.commands.tag.exceptions import TagCreateFailedError, TagInvalidError
-from superset.commands.tag.utils import to_object_model, to_object_type
+from superset.commands.tag.utils import (
+    current_user_can_change_tag_details,
+    on_tag_error,
+    to_object_model,
+    to_object_type,
+)
+from superset.commands.utils import current_user_can_modify_object
 from superset.daos.tag import TagDAO
-from superset.exceptions import SupersetSecurityException
+from superset.exceptions import SupersetParseError, SupersetSecurityException
 from superset.tags.models import ObjectType, TagType
-from superset.utils.decorators import on_error, transaction
+from superset.utils.decorators import transaction
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +44,7 @@ class CreateCustomTagCommand(CreateMixin, BaseCommand):
         self._object_id = object_id
         self._tags = tags
 
-    @transaction(on_error=partial(on_error, reraise=TagCreateFailedError))
+    @transaction(on_error=partial(on_tag_error, reraise=TagCreateFailedError))
     def run(self) -> None:
         self.validate()
         object_type = to_object_type(self._object_type)
@@ -60,8 +68,70 @@ class CreateCustomTagCommand(CreateMixin, BaseCommand):
             exceptions.append(
                 TagCreateFailedError(f"invalid object type {self._object_type}")
             )
+
+        # Validate user has access to the target object
+        if object_type:
+            self._validate_object_access(object_type, self._object_id, exceptions)
+
         if exceptions:
             raise TagInvalidError(exceptions=exceptions)
+
+    def _validate_object_access(
+        self, object_type: ObjectType, object_id: int, exceptions: list[Any]
+    ) -> None:
+        """Validate that the current user has access to the target object."""
+        # Skip base filter so we can distinguish "not found" from "no access"
+        target_object = to_object_model(object_type, object_id, skip_base_filter=True)
+        if not target_object:
+            # The object is missing or archived, so there is nothing to
+            # authorize against. Refuse rather than skip the check, so a tag
+            # cannot be attached to an object the user may not access.
+            exceptions.append(
+                TagCreateFailedError(f"Could not find {object_type} {object_id}")
+            )
+            return
+
+        try:
+            if object_type == ObjectType.dashboard:
+                security_manager.raise_for_access(dashboard=target_object)
+            elif object_type == ObjectType.chart:
+                security_manager.raise_for_access(chart=target_object)
+            elif object_type == ObjectType.query:
+                security_manager.raise_for_access(query=target_object)
+            elif object_type == ObjectType.dataset:
+                security_manager.raise_for_access(datasource=target_object)
+            else:
+                exceptions.append(
+                    TagCreateFailedError(
+                        f"Access validation not supported for {object_type}"
+                    )
+                )
+        except SupersetSecurityException:
+            # A routine, expected authorization denial; swallowed silently by
+            # design (no logging) and surfaced to the caller as a validation
+            # failure rather than an unhandled 500.
+            exceptions.append(
+                TagCreateFailedError(
+                    f"Could not validate access for {object_type} {object_id}"
+                )
+            )
+        except (TemplateError, SupersetParseError) as ex:
+            # Authorizing a saved query parses its Jinja-templated SQL to resolve
+            # table references. Malformed Jinja (TemplateError) or an
+            # unresolvable partition macro (SupersetParseError) is a validation
+            # failure, not an unhandled 500 -- but unlike an access denial it is
+            # genuinely unexpected, so log it for server-side visibility and
+            # preserve the underlying error text instead of discarding it.
+            logger.warning(
+                "Could not parse query %s while validating tag access: %s",
+                object_id,
+                str(ex),
+            )
+            exceptions.append(
+                TagCreateFailedError(
+                    f"Could not validate access for {object_type} {object_id}: {ex}"
+                )
+            )
 
 
 class CreateCustomTagWithRelationshipsCommand(CreateMixin, BaseCommand):
@@ -70,19 +140,31 @@ class CreateCustomTagWithRelationshipsCommand(CreateMixin, BaseCommand):
         self._bulk_create = bulk_create
         self._skipped_tagged_objects: set[tuple[str, int]] = set()
 
-    @transaction(on_error=partial(on_error, reraise=TagCreateFailedError))
+    @transaction(on_error=partial(on_tag_error, reraise=TagCreateFailedError))
     def run(self) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
         self.validate()
 
-        tag_name = self._properties["name"]
-        tag = TagDAO.get_by_name(tag_name.strip(), TagType.custom)
+        tag_name = self._properties["name"].strip()
+        # The get-or-create step itself says whether it inserted the tag, so
+        # a tag that another request created first counts as reused.
+        tag, is_new_tag = TagDAO.get_or_create_by_name(tag_name, TagType.custom)
         TagDAO.create_tag_relationship(
             objects_to_tag=self._properties.get("objects_to_tag", []),
             tag=tag,
             bulk_create=self._bulk_create,
         )
 
-        tag.description = self._properties.get("description", "")
+        # A name that already exists reuses that tag, and its description then
+        # follows the same rule as UpdateTagCommand: only an admin or the
+        # tag's creator changes it. Anyone else keeps the description as it
+        # is and only adds their objects. A request that sends no description
+        # (bulk tagging sends a name and objects) leaves it as it is too.
+        if is_new_tag:
+            tag.description = self._properties.get("description", "")
+        elif "description" in self._properties and (
+            current_user_can_change_tag_details(tag)
+        ):
+            tag.description = self._properties["description"]
         return set(self._properties["objects_to_tag"]), self._skipped_tagged_objects
 
     def validate(self) -> None:
@@ -98,16 +180,19 @@ class CreateCustomTagWithRelationshipsCommand(CreateMixin, BaseCommand):
                 continue
 
             try:
-                if model := to_object_model(object_type, obj_id):
-                    try:
-                        security_manager.raise_for_ownership(model)
-                    except SupersetSecurityException:
-                        if (
-                            not model.created_by
-                            or model.created_by != security_manager.current_user
-                        ):
-                            # skip the object if the user doesn't have access
-                            self._skipped_tagged_objects.add((obj_type, obj_id))
+                # Look the object up bypassing the access base filter, so an
+                # object the user cannot access resolves to a model and is
+                # checked here. Without skip_base_filter it returns None for an
+                # inaccessible object and the tag write would pass through
+                # unchecked. Skip objects the user has no access to.
+                model = to_object_model(object_type, obj_id, skip_base_filter=True)
+                # A missing or archived object has nothing to authorize
+                # against, so always skip it, whether or not it already has
+                # the tag: reporting it as tagged would reveal an archived
+                # object's tags. The DAO keeps an archived object's existing
+                # association, so a restored object still has its tags.
+                if model is None or not current_user_can_modify_object(model):
+                    self._skipped_tagged_objects.add((obj_type, obj_id))
             except Exception as e:
                 exceptions.append(TagInvalidError(str(e)))
 

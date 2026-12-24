@@ -16,160 +16,18 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Children, ReactElement, Fragment } from 'react';
-import cx from 'classnames';
-import { Button as AntdButton } from 'antd';
-import { useTheme } from '@apache-superset/core/ui';
-import { Tooltip } from '../Tooltip';
-import type {
-  ButtonColorType,
+
+/**
+ * Re-exported from `@apache-superset/core/components`.
+ *
+ * The implementation moved there so extensions can use the real Button rather
+ * than approximating it over antd: `@superset-ui/core` is deliberately not
+ * shared with extensions, and a shim that mapped `buttonStyle` onto antd's
+ * `type` rendered every secondary button as an outline instead of a filled
+ * tint. Keeping the host on the same module is what stops the two drifting.
+ */
+export { Button } from '@apache-superset/core/components';
+export type {
   ButtonProps,
-  ButtonStyle,
-  ButtonType,
-  ButtonVariantType,
   OnClickHandler,
-} from './types';
-
-export function Button(props: ButtonProps) {
-  const {
-    tooltip,
-    placement,
-    disabled = false,
-    buttonSize,
-    buttonStyle,
-    className,
-    cta,
-    children,
-    href,
-    showMarginRight = true,
-    icon,
-    ...restProps
-  } = props;
-
-  const theme = useTheme();
-  const { fontSizeSM, fontWeightStrong } = theme;
-
-  let height = 32;
-  let padding = 18;
-  if (buttonSize === 'xsmall') {
-    height = 22;
-    padding = 5;
-  } else if (buttonSize === 'small') {
-    height = 30;
-    padding = 10;
-  }
-  if (buttonStyle === 'link') {
-    padding = 4;
-  }
-
-  let antdType: ButtonType = 'default';
-  let variant: ButtonVariantType = 'solid';
-  let color: ButtonColorType = 'primary';
-
-  if (!buttonStyle || buttonStyle === 'primary') {
-    variant = 'solid';
-    antdType = 'primary';
-  } else if (buttonStyle === 'secondary') {
-    variant = 'filled';
-    color = 'primary';
-  } else if (buttonStyle === 'tertiary') {
-    variant = 'outlined';
-    color = 'default';
-  } else if (buttonStyle === 'dashed') {
-    variant = 'dashed';
-    antdType = 'dashed';
-  } else if (buttonStyle === 'danger') {
-    color = 'danger';
-  } else if (buttonStyle === 'link') {
-    variant = 'link';
-  }
-
-  const element = children as ReactElement;
-
-  let renderedChildren = [];
-
-  if (element && element.type === Fragment) {
-    renderedChildren = Children.toArray(element.props.children);
-  } else {
-    renderedChildren = Children.toArray(children);
-  }
-  const firstChildMargin =
-    showMarginRight && renderedChildren.length > 1 ? theme.sizeUnit * 2 : 0;
-
-  const effectiveButtonStyle: ButtonStyle = buttonStyle ?? 'primary';
-
-  const button = (
-    <AntdButton
-      href={disabled ? undefined : href}
-      disabled={disabled}
-      type={antdType}
-      variant={variant}
-      danger={effectiveButtonStyle === 'danger'}
-      color={color}
-      className={cx(
-        className,
-        'superset-button',
-        // A static class name containing the button style is available to
-        // support customizing button styles in embedded dashboards.
-        `superset-button-${buttonStyle}`,
-        { cta: !!cta },
-      )}
-      css={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        lineHeight: 1,
-        fontSize: fontSizeSM,
-        fontWeight: fontWeightStrong,
-        height,
-        padding: `0px ${padding}px`,
-        minWidth: cta ? theme.sizeUnit * 36 : undefined,
-        minHeight: cta ? theme.sizeUnit * 8 : undefined,
-        marginLeft: 0,
-        '& + .superset-button': {
-          marginLeft: theme.sizeUnit * 2,
-        },
-        '& > span > :first-of-type': {
-          marginRight: firstChildMargin,
-        },
-        ':not(:hover)': effectiveButtonStyle === 'secondary' &&
-          !disabled && {
-            // NOTE: This is the best we can do contrast wise for the secondary button using antd tokens
-            // and abusing the semantics. Should be revisited when possible. https://github.com/apache/superset/pull/34253#issuecomment-3104834692
-            color: `${theme.colorPrimaryTextHover} !important`,
-          },
-      }}
-      icon={icon}
-      {...restProps}
-    >
-      {children}
-    </AntdButton>
-  );
-
-  if (tooltip) {
-    return (
-      <Tooltip placement={placement} title={tooltip}>
-        {/* wrap the button in a span so that the tooltip shows up
-        when the button is disabled. */}
-        {disabled ? (
-          <span
-            css={{
-              cursor: 'not-allowed',
-              '& > .superset-button': {
-                marginLeft: theme.sizeUnit * 2,
-              },
-            }}
-          >
-            {button}
-          </span>
-        ) : (
-          button
-        )}
-      </Tooltip>
-    );
-  }
-
-  return button;
-}
-
-export type { ButtonProps, OnClickHandler };
+} from '@apache-superset/core/components';

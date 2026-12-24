@@ -17,12 +17,19 @@
 """Tests for datetime format detection and warning suppression."""
 
 import warnings
+from datetime import datetime
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
+import pytz
 
 from superset.utils.core import DateColumn, normalize_dttm_col
-from superset.utils.pandas import detect_datetime_format
+from superset.utils.dates import datetime_to_epoch
+from superset.utils.pandas import (
+    AmbiguousDatetimeFormatError,
+    detect_datetime_format,
+)
 
 
 def capture_warnings(func, *args, **kwargs):
@@ -134,7 +141,7 @@ def test_epoch_format_invalid_values(caplog):
     assert "Unable to convert column epoch to datetime, ignoring" in caplog.text
 
     # The column should remain unchanged when conversion fails
-    assert df["epoch"].dtype == object
+    assert df["epoch"].dtype == "str"
     assert df["epoch"].iloc[0] == "not_a_number"
 
 
@@ -153,6 +160,62 @@ def test_epoch_format_invalid_values(caplog):
 def test_format_detection_patterns(data: list[str], expected_format: str):
     """Test detection of various datetime formats."""
     assert detect_datetime_format(pd.Series(data)) == expected_format
+
+
+@pytest.mark.parametrize(
+    "data,expected_format",
+    [
+        # The first row whose day is above 12 comes after the sample
+        (["01/02/2026"] * 100 + ["13/02/2026"], "%d/%m/%Y"),
+        (["02/01/2026"] * 100 + ["02/13/2026"], "%m/%d/%Y"),
+        (["01-02-2026"] * 100 + ["13-02-2026"], "%d-%m-%Y"),
+        (["01/02/2026 10:30:00"] * 100 + ["13/02/2026 10:30:00"], "%d/%m/%Y %H:%M:%S"),
+        # An unparseable row does not decide the order
+        (["01/02/2026"] * 100 + ["n/a", None, "13/02/2026"], "%d/%m/%Y"),
+        # Nothing in the series decides the order
+        (["01/02/2026"] * 101, "%m/%d/%Y"),
+    ],
+)
+def test_detect_datetime_format_settles_day_month_order(
+    data: list[str | None], expected_format: str
+) -> None:
+    """Rows after the sample decide between month-first and day-first formats."""
+    assert detect_datetime_format(pd.Series(data)) == expected_format
+
+
+def test_detect_datetime_format_disallow_ambiguous() -> None:
+    """A series that fits both orders raises instead of returning a guess."""
+    ambiguous = pd.Series(["01/02/2026", "03/04/2026"])
+    with pytest.raises(AmbiguousDatetimeFormatError) as excinfo:
+        detect_datetime_format(ambiguous, allow_ambiguous=False)
+    assert excinfo.value.formats == ["%m/%d/%Y", "%d/%m/%Y"]
+
+    day_first = pd.Series(["01/02/2026", "13/02/2026"])
+    assert detect_datetime_format(day_first, allow_ambiguous=False) == "%d/%m/%Y"
+
+
+def test_detect_datetime_format_stops_at_unambiguous_match() -> None:
+    """A format that no other format overlaps with ends the search."""
+    series = pd.Series(["2026-01-02", "2026-01-03"])
+    with patch("superset.utils.pandas.pd.to_datetime", wraps=pd.to_datetime) as parse:
+        assert detect_datetime_format(series) == "%Y-%m-%d"
+
+    tried = {call.kwargs["format"] for call in parse.call_args_list}
+    assert tried == {"%Y-%m-%d %H:%M:%S", "%Y-%m-%d"}
+
+
+def test_normalize_dttm_col_day_first_year() -> None:
+    """A year of day-first dates sorted as text keeps every date.
+
+    Its first 144 rows have a day of 12 or lower.
+    """
+    days = pd.Series(pd.date_range("2026-01-01", "2026-12-31"))
+    df = pd.DataFrame({"text": days.dt.strftime("%d/%m/%Y"), "expected": days})
+    df = df.sort_values("text", ignore_index=True)
+
+    normalize_dttm_col(df, (DateColumn(col_label="text"),))
+
+    assert (df["text"] == df["expected"]).all()
 
 
 def test_edge_cases():
@@ -254,3 +317,106 @@ def test_warning_suppression():
 
     assert len(warnings_list) == 0  # Should suppress all format inference warnings
     assert pd.api.types.is_datetime64_any_dtype(df["date"])  # Should still parse dates
+
+
+# ============================================================================
+# NEW TESTS FOR datetime_to_epoch() - Edge case coverage
+# ============================================================================
+
+
+def test_datetime_to_epoch_naive_at_epoch():
+    """Test naive datetime exactly at epoch returns 0.0"""
+    # Edge case: Datetime at epoch boundary
+    epoch_dt = datetime(1970, 1, 1, 0, 0, 0)
+    result = datetime_to_epoch(epoch_dt)
+    assert result == 0.0, f"Epoch datetime should be 0.0, got {result}"
+
+
+def test_datetime_to_epoch_naive_one_second_after():
+    """Test naive datetime 1 second after epoch"""
+    dt = datetime(1970, 1, 1, 0, 0, 1)
+    result = datetime_to_epoch(dt)
+    expected = 1000.0  # 1 second * 1000 ms
+    assert result == expected, f"Expected {expected}ms, got {result}ms"
+
+
+def test_datetime_to_epoch_timezone_aware_utc():
+    """Test timezone-aware datetime in UTC"""
+    # Create UTC datetime
+    utc_tz = pytz.UTC
+    dt_utc = utc_tz.localize(datetime(1970, 1, 1, 0, 0, 1))
+    result = datetime_to_epoch(dt_utc)
+    expected = 1000.0  # 1 second * 1000 ms
+    assert result == expected, f"UTC datetime should convert correctly, got {result}ms"
+
+
+def test_datetime_to_epoch_timezone_aware_different_tz():
+    """Test timezone-aware datetime in different timezone converts to UTC correctly"""
+    # Create datetime in EST (UTC-5 in January)
+    est = pytz.timezone("US/Eastern")
+    # 1970-01-01 05:00:00 EST = 1970-01-01 10:00:00 UTC (5 hours offset)
+    dt_est = est.localize(datetime(1970, 1, 1, 5, 0, 0))
+    result = datetime_to_epoch(dt_est)
+    expected = 10 * 60 * 60 * 1000  # 10 hours in milliseconds
+    assert result == expected, (
+        f"EST datetime should convert to UTC correctly, got {result}ms"
+    )
+
+
+def test_datetime_to_epoch_dst_transition():
+    """Test datetime during DST transition is handled correctly"""
+    # Use a known DST transition date in US/Eastern
+    # 2023-03-12: Spring forward (2 AM becomes 3 AM, gap of 1 hour)
+    eastern = pytz.timezone("US/Eastern")
+
+    # Create datetime before DST transition (still EST, standard time)
+    dt_before_dst = eastern.localize(datetime(2023, 3, 12, 1, 59, 59), is_dst=False)
+    result_before = datetime_to_epoch(dt_before_dst)
+
+    # Create datetime after DST transition (now EDT, daylight time)
+    dt_after_dst = eastern.localize(datetime(2023, 3, 12, 3, 0, 1), is_dst=True)
+    result_after = datetime_to_epoch(dt_after_dst)
+
+    # The difference should be exactly 2 seconds, not 1 hour + 2 seconds
+    # (because of the DST jump, 1:59:59 EST -> 3:00:01 EDT)
+    diff_ms = result_after - result_before
+    expected_diff = 2000  # 2 seconds
+    assert diff_ms == expected_diff, (
+        f"DST transition handled incorrectly. Diff: {diff_ms}ms"
+    )
+
+
+def test_datetime_to_epoch_microsecond_precision():
+    """Test that microseconds are handled correctly"""
+    dt = datetime(1970, 1, 1, 0, 0, 1, 500000)  # 1.5 seconds
+    result = datetime_to_epoch(dt)
+    expected = 1500.0  # 1.5 seconds * 1000 ms
+    assert result == expected, (
+        f"Microseconds should contribute to result, got {result}ms"
+    )
+
+
+def test_datetime_to_epoch_far_future():
+    """Test datetime far in the future"""
+    # 2050-01-01 should work without errors
+    dt = datetime(2050, 1, 1, 0, 0, 0)
+    result = datetime_to_epoch(dt)
+    # Just verify it's a reasonable large number (no crashes, reasonable value)
+    assert isinstance(result, float), "Should return float"
+    assert result > 0, "Far future date should have positive epoch"
+    assert result == 2524608000000.0, "2050-01-01 should be specific epoch value"
+
+
+@pytest.mark.parametrize(
+    "timestamp, expected",
+    [
+        (pd.Timestamp("2024-01-02 03:04:05.123456789"), 1704164645123.456),
+        (pd.Timestamp("2024-01-02 03:04:05.123456789", tz="UTC"), 1704164645123.456),
+        (pd.Timestamp("1969-12-31 23:59:59.999999999"), -0.0010000000000287557),
+    ],
+)
+def test_datetime_to_epoch_pandas_timestamp_drops_sub_microsecond(
+    timestamp: pd.Timestamp, expected: float
+) -> None:
+    """Nanosecond residuals do not change the epoch across pandas versions"""
+    assert datetime_to_epoch(timestamp) == expected

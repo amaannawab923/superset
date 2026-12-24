@@ -24,29 +24,32 @@ import {
   useCallback,
   useImperativeHandle,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import ReactDOM from 'react-dom';
 import { useDispatch, useSelector } from 'react-redux';
+import { t } from '@apache-superset/core/translation';
 import {
   Behavior,
   BinaryQueryObjectFilterClause,
   Column,
   ContextMenuFilters,
+  DataMask,
   ensureIsArray,
   FeatureFlag,
   getChartMetadataRegistry,
-  getExtensionsRegistry,
   isFeatureEnabled,
   QueryFormData,
-  t,
 } from '@superset-ui/core';
-import { useTheme } from '@apache-superset/core/ui';
+import { useTheme } from '@apache-superset/core/theme';
 import { RootState } from 'src/dashboard/types';
 import { MenuItem } from '@superset-ui/core/components/Menu';
 import { usePermissions } from 'src/hooks/usePermissions';
 import { Dropdown } from '@superset-ui/core/components';
 import { updateDataMask } from 'src/dataMask/actions';
+import { releaseFilterKeyPublish } from 'src/dashboard/util/sharedFilterStateHold';
+import { selectHasCrossFilterTargets } from 'src/dashboard/util/crossFilters';
 import DrillByModal from 'src/components/Chart/DrillBy/DrillByModal';
 import { useDatasetDrillInfo } from 'src/hooks/apiResources/datasets';
 import { ResourceStatus } from 'src/hooks/apiResources/apiResources';
@@ -55,6 +58,7 @@ import { getMenuAdjustedY } from '../utils';
 import { DrillBySubmenu } from '../DrillBy/DrillBySubmenu';
 import DrillDetailModal from '../DrillDetail/DrillDetailModal';
 import { MenuItemTooltip } from '../DisabledMenuItemTooltip';
+import { Dataset } from '../types';
 
 export enum ContextMenuItem {
   CrossFilter,
@@ -65,6 +69,7 @@ export enum ContextMenuItem {
 export interface ChartContextMenuProps {
   id: number;
   formData: QueryFormData;
+  setDataMask?: (dataMask: DataMask) => void;
   onSelection: (args?: any) => void;
   onClose: () => void;
   additionalConfig?: {
@@ -83,10 +88,15 @@ export interface ChartContextMenuRef {
   ) => void;
 }
 
+function ChartContextMenuDropdown({ menu }: { menu: ReactNode }) {
+  return <div data-test="chart-context-menu">{menu}</div>;
+}
+
 const ChartContextMenu = (
   {
     id,
     formData,
+    setDataMask,
     onSelection,
     onClose,
     displayedItems = ContextMenuItem.All,
@@ -101,6 +111,9 @@ const ChartContextMenu = (
   const crossFiltersEnabled = useSelector<RootState, boolean>(
     ({ dashboardInfo }) => dashboardInfo.crossFiltersEnabled,
   );
+  const hasCrossFilterTargets = useSelector<RootState, boolean>(state =>
+    selectHasCrossFilterTargets(state, id),
+  );
   const dashboardId = useSelector<RootState, number>(
     ({ dashboardInfo }) => dashboardInfo.id,
   );
@@ -110,6 +123,11 @@ const ChartContextMenu = (
   );
 
   const [visible, setVisible] = useState(false);
+  // `visible` state updates aren't synchronous, so a second open() call that
+  // runs before React re-renders would still see the stale `false` closure.
+  // This ref is updated synchronously (both here and in onOpenChange) so the
+  // guard below always reflects the latest known open state.
+  const visibleRef = useRef(false);
 
   const isDisplayed = (item: ContextMenuItem) =>
     displayedItems === ContextMenuItem.All ||
@@ -155,25 +173,36 @@ const ChartContextMenu = (
 
   const [drillModalIsOpen, setDrillModalIsOpen] = useState(false);
   const [drillByColumn, setDrillByColumn] = useState<Column>();
+  // Drill by config as selected in the submenu (e.g. with the chosen
+  // x-axis/series filter scope applied), used over the raw context filters
+  const [selectedDrillByConfig, setSelectedDrillByConfig] =
+    useState<ContextMenuFilters['drillBy']>();
   const [showDrillByModal, setShowDrillByModal] = useState(false);
 
   const closeContextMenu = useCallback(() => {
+    visibleRef.current = false;
     setVisible(false);
     onClose();
   }, [onClose]);
 
-  const handleDrillBy = useCallback((column: Column) => {
-    setDrillByColumn(column);
-    setShowDrillByModal(true);
-  }, []);
-
-  const loadDrillByOptionsExtension = getExtensionsRegistry().get(
-    'load.drillby.options',
+  const handleDrillBy = useCallback(
+    (
+      column: Column,
+      _dataset: Dataset,
+      drillByConfig?: ContextMenuFilters['drillBy'],
+    ) => {
+      setDrillByColumn(column);
+      setSelectedDrillByConfig(drillByConfig);
+      setShowDrillByModal(true);
+    },
+    [],
   );
 
   const handleCloseDrillByModal = useCallback(() => {
     setShowDrillByModal(false);
   }, []);
+
+  const drillByModalConfig = selectedDrillByConfig ?? enhancedFilters?.drillBy;
 
   const menuItems: MenuItem[] = [];
 
@@ -187,8 +216,11 @@ const ChartContextMenu = (
     canDrillBy &&
     isDisplayed(ContextMenuItem.DrillBy) &&
     !(
-      formData.matrixify_enable_vertical_layout === true ||
-      formData.matrixify_enable_horizontal_layout === true
+      formData.matrixify_enable === true &&
+      ((formData.matrixify_mode_rows !== undefined &&
+        formData.matrixify_mode_rows !== 'disabled') ||
+        (formData.matrixify_mode_columns !== undefined &&
+          formData.matrixify_mode_columns !== 'disabled'))
     ); // Disable drill by when matrixify is enabled
 
   const datasetResource = useDatasetDrillInfo(
@@ -216,8 +248,9 @@ const ChartContextMenu = (
 
     const filteredColumns = ensureIsArray(dataset.columns).filter(
       column =>
-        // If using an extension, also filter by column.groupby since the extension might not do this
-        (!loadDrillByOptionsExtension || column.groupby) &&
+        // Both the API and the extension return every column, since the same
+        // payload resolves display labels elsewhere. Only dimensions are drillable.
+        column.groupby &&
         !ensureIsArray(
           formData[filters?.drillBy?.groupbyFieldName ?? ''],
         ).includes(column.column_name) &&
@@ -239,7 +272,6 @@ const ChartContextMenu = (
     formData.x_axis,
     formData[enhancedFilters?.drillBy?.groupbyFieldName ?? ''],
     additionalConfig?.drillBy?.excludedColumns,
-    loadDrillByOptionsExtension,
   ]);
 
   const showCrossFilters = isDisplayed(ContextMenuItem.CrossFilter);
@@ -277,10 +309,12 @@ const ChartContextMenu = (
   });
 
   if (showCrossFilters) {
+    // Removing an applied cross-filter stays possible when the scope is empty
     const isCrossFilterDisabled =
       !isCrossFilteringSupportedByChart ||
       !crossFiltersEnabled ||
-      !filters?.crossFilter;
+      !filters?.crossFilter ||
+      (!hasCrossFilterTargets && !filters.crossFilter.isCurrentValueSelected);
 
     let crossFilteringTooltipTitle: ReactNode = null;
     if (!isCrossFilterDisabled) {
@@ -288,7 +322,7 @@ const ChartContextMenu = (
         <>
           <div>
             {t(
-              'Cross-filter will be applied to all of the charts that use this dataset.',
+              "Cross-filter will be applied to the charts in this chart's cross-filtering scope.",
             )}
           </div>
           <div>
@@ -316,6 +350,16 @@ const ChartContextMenu = (
           <div>{t(`You can't apply cross-filter on this data point.`)}</div>
         </>
       );
+    } else if (!hasCrossFilterTargets) {
+      crossFilteringTooltipTitle = (
+        <>
+          <div>
+            {t(
+              "This chart's cross-filtering scope doesn't include any other charts.",
+            )}
+          </div>
+        </>
+      );
     }
 
     menuItems.push(
@@ -335,7 +379,12 @@ const ChartContextMenu = (
         disabled: isCrossFilterDisabled,
         onClick: () => {
           if (filters?.crossFilter) {
-            dispatch(updateDataMask(id, filters.crossFilter.dataMask));
+            if (setDataMask) {
+              setDataMask(filters.crossFilter.dataMask);
+            } else {
+              releaseFilterKeyPublish();
+              dispatch(updateDataMask(id, filters.crossFilter.dataMask));
+            }
           }
         },
       },
@@ -387,11 +436,26 @@ const ChartContextMenu = (
         filters,
       });
 
-      // Since Ant Design's Dropdown does not offer an imperative API
-      // and we can't attach event triggers to charts SVG elements, we
-      // use a hidden span that gets clicked on when receiving click events
-      // from the charts.
-      document.getElementById(`hidden-span-${id}`)?.click();
+      // Some chart libraries (e.g. AG Grid) can dispatch a single logical
+      // right-click as two contextmenu events in quick succession, calling
+      // `open()` twice. Since Ant Design's Dropdown treats a click on an
+      // already-open trigger as a toggle-to-close, re-clicking the hidden
+      // span here on the second call would immediately close the menu we
+      // just opened. Only click it when the menu isn't already visible; the
+      // position/filters update above still applies on every call.
+      //
+      // visibleRef (not the `visible` state) drives this guard: the state
+      // update from the first call's click hasn't been committed by the time
+      // the second call runs, so a state-based check would still read the
+      // stale `false` from this render's closure and click twice anyway.
+      if (!visibleRef.current) {
+        visibleRef.current = true;
+        // Ant Design's Dropdown does not offer an imperative API and we
+        // can't attach event triggers to charts' SVG elements, so we use a
+        // hidden span that gets clicked on when receiving click events from
+        // the charts.
+        document.getElementById(`hidden-span-${id}`)?.click();
+      }
     },
     [id, itemsCount],
   );
@@ -404,6 +468,11 @@ const ChartContextMenu = (
     [open],
   );
 
+  const renderDropdown = useCallback(
+    (menu: ReactNode) => <ChartContextMenuDropdown menu={menu} />,
+    [],
+  );
+
   return ReactDOM.createPortal(
     <>
       <Dropdown
@@ -413,16 +482,19 @@ const ChartContextMenu = (
               ? menuItems
               : [{ key: 'no-actions', label: t('No actions'), disabled: true }],
           onClick: () => {
+            visibleRef.current = false;
             setVisible(false);
             onClose();
           },
         }}
-        dropdownRender={menu => (
-          <div data-test="chart-context-menu">{menu}</div>
-        )}
+        dropdownRender={renderDropdown}
         trigger={['click']}
         onOpenChange={value => {
+          visibleRef.current = value;
           setVisible(value);
+          if (!value) {
+            onClose();
+          }
         }}
         open={visible}
       >
@@ -453,10 +525,10 @@ const ChartContextMenu = (
       {showDrillByModal &&
         drillByColumn &&
         filteredDataset &&
-        enhancedFilters?.drillBy && (
+        drillByModalConfig && (
           <DrillByModal
             column={drillByColumn}
-            drillByConfig={enhancedFilters?.drillBy}
+            drillByConfig={drillByModalConfig}
             formData={formData}
             onHideModal={handleCloseDrillByModal}
             dataset={filteredDataset}

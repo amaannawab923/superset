@@ -24,7 +24,8 @@ import {
   within,
 } from 'spec/helpers/testing-library';
 import fetchMock from 'fetch-mock';
-import DatasetSelect from './DatasetSelect';
+import DatasetSelect, { loadDatasetOptions } from './DatasetSelect';
+import { supersetGetCache } from 'src/utils/cachedSupersetGet';
 
 const DATASETS = [
   {
@@ -56,26 +57,26 @@ const DATASETS = [
 const mockOnChange = jest.fn();
 
 afterEach(() => {
-  fetchMock.restore();
+  fetchMock.clearHistory().removeRoutes();
   jest.clearAllMocks();
 });
 
 const getSelect = () => screen.getByRole('combobox', { name: /dataset/i });
 
-const openSelect = () => {
-  userEvent.click(getSelect());
+const openSelect = async () => {
+  await userEvent.click(getSelect());
 };
 
 const typeIntoSelect = async (text: string) => {
   const select = getSelect();
-  userEvent.clear(select);
-  return userEvent.type(select, text, { delay: 10 });
+  await userEvent.clear(select);
+  return await userEvent.type(select, text, { delay: 10 });
 };
 
 const findOption = (text: string) =>
   waitFor(() => {
     // eslint-disable-next-line testing-library/no-node-access
-    const virtualList = document.querySelector('.rc-virtual-list');
+    const virtualList = document.querySelector('.ant-select-dropdown-list');
     if (!virtualList) {
       throw new Error('Virtual list not found');
     }
@@ -99,7 +100,7 @@ test('loads and displays datasets when opened', async () => {
   });
 
   render(<DatasetSelect onChange={mockOnChange} />);
-  openSelect();
+  await openSelect();
 
   expect(await findOption('birth_names')).toBeInTheDocument();
   expect(await findOption('energy_usage')).toBeInTheDocument();
@@ -112,7 +113,7 @@ test('searches for datasets by table_name locally in loaded options', async () =
   });
 
   render(<DatasetSelect onChange={mockOnChange} />);
-  openSelect();
+  await openSelect();
 
   // Wait for all options to load
   await findOption('flights');
@@ -133,7 +134,7 @@ test('uses optionFilterProps to enable table_name filtering', async () => {
   });
 
   render(<DatasetSelect onChange={mockOnChange} />);
-  openSelect();
+  await openSelect();
 
   // Load all options
   await findOption('energy_usage');
@@ -152,7 +153,7 @@ test('filters options case-insensitively on table_name', async () => {
   });
 
   render(<DatasetSelect onChange={mockOnChange} />);
-  openSelect();
+  await openSelect();
 
   // Load options
   await findOption('birth_names');
@@ -171,15 +172,20 @@ test('calls onChange when a dataset is selected', async () => {
   });
 
   render(<DatasetSelect onChange={mockOnChange} />);
-  openSelect();
+  await openSelect();
 
   const option = await findOption('birth_names');
-  userEvent.click(option);
+  // user-event's pointer-events CSS check crashes on the virtualized
+  // antd Select dropdown's generated class list; the option is genuinely
+  // clickable, so opt out of the check rather than work around a library bug.
+  await userEvent.click(option, { pointerEventsCheck: 0 });
 
   await waitFor(() => {
     expect(mockOnChange).toHaveBeenCalled();
-    const callArg = mockOnChange.mock.calls[0][0];
-    expect(callArg).toEqual({ key: 1, label: expect.anything(), value: 1 });
+    const [[callArg]] = mockOnChange.mock.calls;
+    // antd v6 no longer includes the internal `key` field in the
+    // labeledValue passed to onChange; assert on the public value/label.
+    expect(callArg).toEqual({ label: expect.anything(), value: 1 });
   });
 });
 
@@ -190,14 +196,149 @@ test('includes table_name field in option data structure', async () => {
   });
 
   render(<DatasetSelect onChange={mockOnChange} />);
-  openSelect();
+  await openSelect();
 
   const option = await findOption('birth_names');
-  userEvent.click(option);
+  // user-event's pointer-events CSS check crashes on the virtualized
+  // antd Select dropdown's generated class list; the option is genuinely
+  // clickable, so opt out of the check rather than work around a library bug.
+  await userEvent.click(option, { pointerEventsCheck: 0 });
 
   await waitFor(() => {
     expect(mockOnChange).toHaveBeenCalled();
-    const callArg = mockOnChange.mock.calls[0][1];
+    const [[, callArg]] = mockOnChange.mock.calls;
     expect(callArg).toHaveProperty('table_name', 'birth_names');
   });
+});
+
+test('uses API count instead of filteredResult.length', async () => {
+  supersetGetCache.clear();
+  fetchMock.clearHistory().removeRoutes();
+  fetchMock.get('glob:*/api/v1/dataset/*', {
+    result: [
+      {
+        id: 1,
+        table_name: 'ds1',
+        database: { database_name: 'db' },
+        schema: 'public',
+      },
+      {
+        id: 2,
+        table_name: 'ds2',
+        database: { database_name: 'db' },
+        schema: 'public',
+      },
+    ],
+    count: 500,
+  });
+
+  const result = await loadDatasetOptions('', 0, 100, [1, 2]);
+
+  expect(result.totalCount).toBe(500);
+  expect(result.totalCount).not.toBe(0);
+});
+
+test('returns total count from API when data is filtered', async () => {
+  supersetGetCache.clear();
+  fetchMock.clearHistory().removeRoutes();
+
+  fetchMock.get('glob:*/api/v1/dataset/*', {
+    result: [
+      {
+        id: 1,
+        table_name: 'birth_names',
+        database: { database_name: 'examples' },
+        schema: 'public',
+      },
+      {
+        id: 2,
+        table_name: 'birth_registry',
+        database: { database_name: 'examples' },
+        schema: 'public',
+      },
+      {
+        id: 3,
+        table_name: 'birth_rates',
+        database: { database_name: 'examples' },
+        schema: 'public',
+      },
+    ],
+    count: 25,
+  });
+
+  // Search for 'birth' and exclude dataset id 2 (client-side filtering)
+  const result = await loadDatasetOptions('birth', 0, 100, [2]);
+
+  expect(result.totalCount).toBe(25);
+  expect(result.data).toHaveLength(2);
+  expect(result.data.find(item => item.value === 2)).toBeUndefined();
+});
+
+test('does not exclude semantic views that share dataset IDs', async () => {
+  supersetGetCache.clear();
+  fetchMock.clearHistory().removeRoutes();
+
+  const originalFeatureFlags = window.featureFlags;
+  window.featureFlags = {
+    ...originalFeatureFlags,
+    SEMANTIC_LAYERS: true,
+  };
+
+  try {
+    fetchMock.get('glob:*/api/v1/datasource/*', {
+      result: [
+        {
+          id: 7,
+          table_name: 'orders_dataset',
+          kind: 'physical',
+          database: { database_name: 'examples' },
+          schema: 'public',
+        },
+        {
+          id: 7,
+          table_name: 'orders_semantic_view',
+          kind: 'semantic_view',
+          database: { database_name: 'semantic_layer' },
+          schema: null,
+        },
+      ],
+      count: 2,
+    });
+
+    const result = await loadDatasetOptions('', 0, 100, [7]);
+
+    expect(result.totalCount).toBe(2);
+    expect(result.data).toHaveLength(1);
+    expect(result.data[0]).toMatchObject({
+      value: 'sv:7',
+      kind: 'semantic_view',
+      table_name: 'orders_semantic_view',
+    });
+  } finally {
+    window.featureFlags = originalFeatureFlags;
+  }
+});
+
+test('Dynamic group by excludes semantic views but retains same-id datasets', async () => {
+  supersetGetCache.clear();
+  const originalFeatureFlags = window.featureFlags;
+  window.featureFlags = { ...originalFeatureFlags, SEMANTIC_LAYERS: true };
+  try {
+    fetchMock.get('glob:*/api/v1/datasource/*', {
+      result: [
+        { id: 7, table_name: 'orders_semantic_view', kind: 'semantic_view' },
+      ],
+      count: 1,
+    });
+    fetchMock.get('glob:*/api/v1/dataset/*', {
+      result: [{ id: 7, table_name: 'orders_dataset', kind: 'physical' }],
+      count: 1,
+    });
+    const result = await loadDatasetOptions('', 0, 100, [], true);
+    expect(result.data.map(item => item.value)).toEqual(['ds:7']);
+    expect(result.totalCount).toBe(1);
+    expect(fetchMock.callHistory.called('glob:*/api/v1/dataset/*')).toBe(true);
+  } finally {
+    window.featureFlags = originalFeatureFlags;
+  }
 });

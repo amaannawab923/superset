@@ -18,32 +18,174 @@
 """
 Execute SQL MCP Tool
 
-Tool for executing SQL queries against databases with security validation
-and timeout protection.
+Tool for executing SQL queries against databases using the unified
+Database.execute() API with RLS, template rendering, and security validation.
 """
 
 import logging
+from typing import Any
 
+import pandas as pd
 from fastmcp import Context
+from jinja2.exceptions import TemplateError
+from superset_core.mcp.decorators import tool, ToolAnnotations
+from superset_core.queries.types import (
+    CacheOptions,
+    QueryOptions,
+    QueryResult,
+    QueryStatus,
+)
 
-from superset.mcp_service.app import mcp
-from superset.mcp_service.auth import mcp_auth_hook
-from superset.mcp_service.sql_lab.execute_sql_core import ExecuteSqlCore
+from superset.errors import SupersetErrorType
+from superset.exceptions import (
+    OAuth2Error,
+    OAuth2RedirectError,
+    SupersetParseError,
+    SupersetSecurityException,
+    SupersetSyntaxErrorException,
+    SupersetTemplateEngineException,
+    SupersetTemplateException,
+)
+from superset.extensions import event_logger
 from superset.mcp_service.sql_lab.schemas import (
+    ColumnInfo,
     ExecuteSqlRequest,
     ExecuteSqlResponse,
+    StatementData,
+    StatementInfo,
 )
+from superset.mcp_service.utils.oauth2_utils import (
+    build_oauth2_redirect_message,
+    OAUTH2_CONFIG_ERROR_MESSAGE,
+)
+from superset.mcp_service.utils.tool_errors import report_tool_error, safe_error
+from superset.sql.parse import SQLScript
 
 logger = logging.getLogger(__name__)
 
 
-@mcp.tool
-@mcp_auth_hook
-async def execute_sql(request: ExecuteSqlRequest, ctx: Context) -> ExecuteSqlResponse:
-    """Execute SQL query against database.
+def _invalid_sql_response() -> ExecuteSqlResponse:
+    """Response for SQL that could not be parsed for validation."""
+    return ExecuteSqlResponse(
+        success=False,
+        error=(
+            "SQL could not be parsed for security validation. "
+            "Please check your SQL syntax and try again."
+        ),
+        error_type=SupersetErrorType.INVALID_SQL_ERROR.value,
+    )
 
-    Returns query results with security validation and timeout protection.
+
+def _malformed_template_response() -> ExecuteSqlResponse:
+    """Response for a template jinja2 could not render.
+
+    The same fixed text SQL Lab returns for it, rather than jinja2's own.
     """
+    return ExecuteSqlResponse(
+        success=False,
+        error=(
+            "The query contains one or more malformed template parameters. "
+            "Please check your query and confirm that all template "
+            "parameters are surrounded by double braces, for example, "
+            '"{{ ds }}". Then, try running your query again.'
+        ),
+        error_type=SupersetErrorType.INVALID_TEMPLATE_PARAMS_ERROR.value,
+    )
+
+
+def _render_failure_response(ex: Exception) -> ExecuteSqlResponse:
+    """Response for a query that could not be rendered or parsed.
+
+    Separates the cases the way SQL Lab does
+    (``superset/sqllab/query_render.py``). The query runs in none of them.
+    """
+    from superset.jinja_context import UndefinedTemplateFunctionException
+
+    if isinstance(ex, SupersetTemplateEngineException):
+        # The template engine itself failed: a server problem, so its details
+        # stay in the server log. Checked before its parent class below.
+        logger.error("Template engine failed while rendering query", exc_info=ex)
+        return ExecuteSqlResponse(
+            success=False,
+            error=(
+                "The query's template could not be rendered because of a server error."
+            ),
+            error_type=SupersetErrorType.GENERIC_BACKEND_ERROR.value,
+        )
+    if isinstance(ex, UndefinedTemplateFunctionException):
+        # SQL Lab runs the unrendered SQL in this case. That text was never
+        # checked here, so nothing runs.
+        return _malformed_template_response()
+    if isinstance(ex, SupersetTemplateException):
+        # A macro or template expression failed while rendering (a missing
+        # key, a value of the wrong type, a table name a macro can't use).
+        # That is the query's problem, so the response carries the template
+        # error's own message, as SQL Lab's does. The message can quote a value
+        # from the template or a custom macro, so ``safe_error`` bounds it and
+        # applies the guest rule.
+        if not (message := safe_error(ex).message):
+            return _malformed_template_response()
+        return ExecuteSqlResponse(
+            success=False,
+            error=message,
+            error_type=SupersetErrorType.INVALID_TEMPLATE_PARAMS_ERROR.value,
+        )
+    # The template processor reports a template that does not compile as a
+    # SupersetSyntaxErrorException.
+    if isinstance(ex, (TemplateError, SupersetSyntaxErrorException)):
+        return _malformed_template_response()
+    return _invalid_sql_response()
+
+
+async def _validate_non_destructive_sql(
+    ctx: Context,
+    database: Any,
+    rendered_sql: str,
+    sql_preview: str,
+) -> ExecuteSqlResponse | None:
+    """Return an error response when SQL cannot safely be executed.
+
+    :param rendered_sql: The rendered SQL that is executed, inspected as-is
+    """
+    with event_logger.log_context(action="mcp.execute_sql.ddl_check"):
+        try:
+            script = SQLScript(rendered_sql, database.db_engine_spec.engine)
+            if script.has_destructive():
+                await ctx.error("Destructive DDL blocked: sql_preview=%r" % sql_preview)
+                return ExecuteSqlResponse(
+                    success=False,
+                    error=(
+                        "Destructive DDL statements (DROP, TRUNCATE, ALTER) "
+                        "are not allowed through MCP. Use the Superset SQL "
+                        "Lab UI for administrative database operations."
+                    ),
+                    error_type=SupersetErrorType.DML_NOT_ALLOWED_ERROR.value,
+                )
+        except Exception as parse_err:
+            await report_tool_error(
+                ctx,
+                "DDL pre-check failed to parse SQL, blocking query",
+                parse_err,
+            )
+            return _invalid_sql_response()
+
+    return None
+
+
+@tool(
+    tags=["mutate"],
+    class_permission_name="SQLLab",
+    method_permission_name="execute_sql_query",
+    annotations=ToolAnnotations(
+        title="Execute SQL query",
+        readOnlyHint=False,
+        destructiveHint=True,
+        idempotentHint=False,
+        openWorldHint=False,
+    ),
+)
+async def execute_sql(request: ExecuteSqlRequest, ctx: Context) -> ExecuteSqlResponse:
+    """Execute SQL query against database using the unified Database.execute() API."""
     await ctx.info(
         "Starting SQL execution: database_id=%s, timeout=%s, limit=%s, schema=%s"
         % (request.database_id, request.timeout, request.limit, request.schema_name)
@@ -52,43 +194,309 @@ async def execute_sql(request: ExecuteSqlRequest, ctx: Context) -> ExecuteSqlRes
     # Log SQL query details (truncated for security)
     sql_preview = request.sql[:100] + "..." if len(request.sql) > 100 else request.sql
     await ctx.debug(
-        "SQL query details: sql_preview=%r, sql_length=%s, has_parameters=%s"
+        "SQL query details: sql_preview=%r, sql_length=%s, has_template_params=%s"
         % (
             sql_preview,
             len(request.sql),
-            bool(request.parameters),
+            bool(request.template_params),
         )
     )
 
     logger.info("Executing SQL query on database ID: %s", request.database_id)
 
     try:
-        # Use the ExecuteSqlCore to handle all the logic
-        sql_tool = ExecuteSqlCore(use_command_mode=False, logger=logger)
-        result = sql_tool.run_tool(request)
+        # Import inside function to avoid initialization issues
+        from superset import db, is_feature_enabled
+        from superset.models.core import Database
+        from superset.sqllab.utils import render_and_authorize_sql
 
-        # Log successful execution
-        if hasattr(result, "data") and result.data:
-            row_count = len(result.data) if isinstance(result.data, list) else 1
-            await ctx.info(
-                "SQL execution completed successfully: rows_returned=%s, "
-                "query_duration_ms=%s"
-                % (
-                    row_count,
-                    getattr(result, "query_duration_ms", None),
+        # Rendered once below; the access check, the DDL guard and execution
+        # all use that one rendered text. SQL Lab's ``template_params``
+        # defaults to ``{}`` as well, so templates always render.
+        template_params = request.template_params or {}
+
+        # 1. Get database and check access
+        with event_logger.log_context(action="mcp.execute_sql.db_validation"):
+            database = (
+                db.session.query(Database).filter_by(id=request.database_id).first()
+            )
+            if not database:
+                await ctx.warning(
+                    "Database not found: database_id=%s" % request.database_id
                 )
+                return ExecuteSqlResponse(
+                    success=False,
+                    error=(
+                        f"Database with ID {request.database_id} not found."
+                        " Use list_databases to get valid database IDs."
+                    ),
+                    error_type=SupersetErrorType.DATABASE_NOT_FOUND_ERROR.value,
+                )
+
+            # Authorize through the same entry point as the SQL Lab
+            # execution path (``superset/sqllab/validators.py``), so both
+            # surfaces scope a query the same way: it covers database-level
+            # access and, for a user without it, requires every table the
+            # query references to resolve to a dataset they are granted.
+            # The template is rendered once here, and the rendered text is
+            # what gets checked, inspected and executed below.
+            try:
+                rendered_sql = render_and_authorize_sql(
+                    database,
+                    request.sql,
+                    template_params,
+                    catalog=request.catalog,
+                    schema=request.schema_name,
+                )
+            except SupersetSecurityException as ex:
+                await ctx.warning(
+                    "Access denied for query on database: %s" % database.database_name
+                )
+                return ExecuteSqlResponse(
+                    success=False,
+                    error=ex.error.message,
+                    error_type=ex.error.error_type.value,
+                )
+            except (
+                SupersetParseError,
+                SupersetSyntaxErrorException,
+                SupersetTemplateException,
+                TemplateError,
+            ) as ex:
+                # Rendering and checking the query parses it, so malformed
+                # Jinja or SQL surfaces here.
+                await ctx.error("Query could not be rendered or parsed for validation")
+                return _render_failure_response(ex)
+
+        # 2. Block destructive DDL (DROP, TRUNCATE, ALTER)
+        # Fail-closed: if parsing fails, block the query rather than
+        # allowing potentially destructive SQL to bypass the check.
+        if validation_error := await _validate_non_destructive_sql(
+            ctx, database, rendered_sql, sql_preview
+        ):
+            return validation_error
+
+        # 3. Build QueryOptions and execute query
+        cache_opts = CacheOptions(force_refresh=True) if request.force_refresh else None
+        options = QueryOptions(
+            catalog=request.catalog,
+            schema=request.schema_name,
+            limit=request.limit,
+            timeout_seconds=request.timeout,
+            # Already rendered above: ``None`` executes the text as-is.
+            template_params=None,
+            dry_run=request.dry_run,
+            cache=cache_opts,
+        )
+
+        # 4. Execute query
+        with event_logger.log_context(action="mcp.execute_sql.query_execution"):
+            result = database.execute(rendered_sql, options)
+
+        # 5. Convert to MCP response format
+        with event_logger.log_context(action="mcp.execute_sql.response_conversion"):
+            response = _convert_to_response(result)
+
+        # Surface a warning when template_params is supplied but Jinja
+        # rendering is disabled — otherwise the params are silently dropped.
+        if request.template_params and not is_feature_enabled(
+            "ENABLE_TEMPLATE_PROCESSING"
+        ):
+            response.template_warning = (
+                "template_params was supplied but Jinja2 rendering is "
+                "disabled on this Superset instance "
+                "(ENABLE_TEMPLATE_PROCESSING feature flag is off). "
+                "Template variables in the SQL were NOT substituted; "
+                "the query was executed with literal '{{ var }}' placeholders."
             )
-        else:
-            await ctx.info("SQL execution completed: status=no_data_returned")
+            await ctx.warning(
+                "template_params supplied but ENABLE_TEMPLATE_PROCESSING is off"
+            )
 
-        return result
+        await _log_execution_result(response, ctx)
 
-    except Exception as e:
+        return response
+
+    except OAuth2RedirectError as ex:
+        await ctx.warning(
+            "Database requires OAuth authentication: database_id=%s"
+            % request.database_id
+        )
+        return ExecuteSqlResponse(
+            success=False,
+            query_id=ex.query_id,
+            error=build_oauth2_redirect_message(ex),
+            error_type=SupersetErrorType.OAUTH2_REDIRECT.value,
+        )
+    except OAuth2Error as ex:
         await ctx.error(
-            "SQL execution failed: error=%s, database_id=%s"
-            % (
-                str(e),
-                request.database_id,
-            )
+            "OAuth2 configuration/flow error: database_id=%s" % request.database_id
+        )
+        return ExecuteSqlResponse(
+            success=False,
+            query_id=ex.query_id,
+            error=OAUTH2_CONFIG_ERROR_MESSAGE,
+            error_type=SupersetErrorType.OAUTH2_REDIRECT_ERROR.value,
+        )
+    except Exception as e:
+        await report_tool_error(
+            ctx,
+            "SQL execution failed",
+            e,
+            database_id=request.database_id,
         )
         raise
+
+
+async def _log_execution_result(
+    response: ExecuteSqlResponse,
+    ctx: Context,
+) -> None:
+    """Log the outcome of an SQL execution."""
+    if response.success:
+        await ctx.info(
+            "SQL execution completed successfully: rows_returned=%s, "
+            "execution_time=%s"
+            % (
+                response.row_count,
+                response.execution_time,
+            )
+        )
+    else:
+        await ctx.info(
+            "SQL execution failed: error=%s, error_type=%s"
+            % (response.error, response.error_type)
+        )
+
+
+def _data_to_statement_data(data: Any) -> StatementData:
+    """Convert statement data (DataFrame, list, dict, bytes) to StatementData.
+
+    When results come from cache, data may be a dict/list/bytes instead of
+    a pandas DataFrame. This function handles all cases defensively.
+    """
+    from superset.utils import json as json_utils
+
+    if isinstance(data, list):
+        rows_data = data
+    elif isinstance(data, dict):
+        rows_data = data.get("data", [data])
+        if not isinstance(rows_data, list):
+            rows_data = [rows_data]
+    elif isinstance(data, pd.DataFrame):
+        rows_data = data.to_dict(orient="records")
+        return StatementData(
+            rows=rows_data,
+            columns=[
+                ColumnInfo(name=col, type=str(data[col].dtype)) for col in data.columns
+            ],
+        )
+    elif isinstance(data, bytes):
+        try:
+            decoded = json_utils.loads(data)
+            rows_data = decoded if isinstance(decoded, list) else [decoded]
+        except (ValueError, UnicodeDecodeError):
+            rows_data = []
+    else:
+        rows_data = [{"value": str(data)}]
+
+    col_names = list(rows_data[0].keys()) if rows_data else []
+    return StatementData(
+        rows=rows_data,
+        columns=[ColumnInfo(name=col, type="object") for col in col_names],
+    )
+
+
+def _convert_to_response(result: QueryResult) -> ExecuteSqlResponse:
+    """Convert QueryResult to ExecuteSqlResponse."""
+    if result.status != QueryStatus.SUCCESS:
+        return ExecuteSqlResponse(
+            success=False,
+            query_id=result.query_id,
+            error=(
+                "Query was stopped"
+                if result.status == QueryStatus.STOPPED
+                else result.error_message
+            ),
+            error_type=result.status.value,
+        )
+
+    # Build statement info list, including per-statement row data
+    # for data-bearing statements (e.g., SELECT).
+    statements: list[StatementInfo] = []
+    data_bearing_count = 0
+
+    for stmt in result.statements:
+        stmt_data: StatementData | None = None
+        if stmt.data is not None:
+            stmt_data = _data_to_statement_data(stmt.data)
+            data_bearing_count += 1
+
+        statements.append(
+            StatementInfo(
+                original_sql=stmt.original_sql,
+                executed_sql=(
+                    stmt.executed_sql
+                    if stmt.executed_sql != stmt.original_sql
+                    else None
+                ),
+                row_count=stmt.row_count,
+                truncated=stmt.truncated,
+                execution_time_ms=stmt.execution_time_ms,
+                data=stmt_data,
+            )
+        )
+
+    # Top-level rows/columns come from the last data-bearing statement
+    # for backward compatibility.
+    rows: list[dict[str, Any]] | None = None
+    columns: list[ColumnInfo] | None = None
+    row_count: int | None = None
+    affected_rows: int | None = None
+
+    last_data_stmt = None
+    for stmt in reversed(statements):
+        if stmt.data is not None:
+            last_data_stmt = stmt
+            break
+
+    if last_data_stmt is not None and last_data_stmt.data is not None:
+        rows = last_data_stmt.data.rows
+        columns = last_data_stmt.data.columns
+        row_count = len(last_data_stmt.data.rows)
+        # Keep the promoted result only at the top level, not in both places.
+        last_data_stmt.data = None
+    elif result.statements:
+        # DML-only query
+        last_stmt = result.statements[-1]
+        affected_rows = last_stmt.row_count
+
+    # Warn when multiple data-bearing statements exist so the LLM
+    # knows to inspect the statements array for all results.
+    multi_statement_warning: str | None = None
+    if data_bearing_count > 1:
+        multi_statement_warning = (
+            f"This query contained {data_bearing_count} "
+            "data-bearing statements. "
+            "The top-level rows/columns contain only the "
+            "last data-bearing statement's results. "
+            "Earlier results are in the 'data' field of the "
+            "'statements' array; the last data-bearing statement's "
+            "'data' is null to avoid duplicating the top-level result."
+        )
+
+    return ExecuteSqlResponse(
+        success=True,
+        query_id=result.query_id,
+        rows=rows,
+        columns=columns,
+        row_count=row_count,
+        affected_rows=affected_rows,
+        execution_time=(
+            result.total_execution_time_ms / 1000
+            if result.total_execution_time_ms is not None
+            else None
+        ),
+        statements=statements,
+        multi_statement_warning=multi_statement_warning,
+    )

@@ -19,9 +19,10 @@
 
 import { forwardRef, MouseEvent, ReactNode, RefObject } from 'react';
 
-import { t } from '@superset-ui/core';
-import { css, styled } from '@apache-superset/core/ui';
+import { t } from '@apache-superset/core/translation';
+import { css, styled } from '@apache-superset/core/theme';
 import { Icons } from '@superset-ui/core/components/Icons';
+import { useNonTextContrastColor } from '@superset-ui/core/components';
 
 export type DateLabelProps = {
   name?: string;
@@ -29,13 +30,21 @@ export type DateLabelProps = {
   isActive?: boolean;
   isPlaceholder?: boolean;
   onClick?: (event: MouseEvent) => void;
+  // Time range limits on: a focus outline and a hidden decorative icon.
+  accessible?: boolean;
+  triggerRef?: RefObject<HTMLButtonElement>;
 };
 
-const LabelContainer = styled.div<{
+const LabelContainer = styled.button<{
   isActive?: boolean;
   isPlaceholder?: boolean;
+  accessible?: boolean;
+  restBorderColor: string;
 }>`
-  ${({ theme, isActive, isPlaceholder }) => css`
+  ${({ theme, isActive, isPlaceholder, accessible, restBorderColor }) => css`
+    appearance: none;
+    font: inherit;
+    width: 100%;
     height: ${theme.sizeUnit * 8}px;
 
     display: flex;
@@ -46,7 +55,7 @@ const LabelContainer = styled.div<{
 
     background-color: ${theme.colorBgContainer};
 
-    border: 1px solid ${isActive ? theme.colorPrimary : theme.colorBorder};
+    border: 1px solid ${isActive ? theme.colorPrimary : restBorderColor};
     border-radius: ${theme.borderRadius}px;
 
     cursor: pointer;
@@ -55,6 +64,16 @@ const LabelContainer = styled.div<{
     :hover,
     :focus {
       border-color: ${theme.colorPrimary};
+    }
+
+    ${
+      accessible &&
+      css`
+        &:focus-visible {
+          outline: ${theme.lineWidthFocus}px solid ${theme.colorPrimaryBorder};
+          outline-offset: 1px;
+        }
+      `
     }
 
     .date-label-content {
@@ -79,16 +98,30 @@ const LabelContainer = styled.div<{
 `;
 
 export const DateLabel = forwardRef(
-  (props: DateLabelProps, ref: RefObject<HTMLSpanElement>) => (
-    <LabelContainer {...props} tabIndex={0} role="button">
-      <span
-        id={`date-label-${props.name}`}
-        className="date-label-content"
-        ref={ref}
+  (
+    { triggerRef, ...props }: DateLabelProps,
+    ref: RefObject<HTMLSpanElement>,
+  ) => {
+    const restBorderColor = useNonTextContrastColor('colorBorder');
+    return (
+      <LabelContainer
+        ref={triggerRef}
+        type="button"
+        restBorderColor={restBorderColor}
+        {...props}
       >
-        {typeof props.label === 'string' ? t(props.label) : props.label}
-      </span>
-      <Icons.CalendarOutlined iconSize="s" />
-    </LabelContainer>
-  ),
+        <span
+          id={`date-label-${props.name}`}
+          className="date-label-content"
+          ref={ref}
+        >
+          {typeof props.label === 'string' ? t(props.label) : props.label}
+        </span>
+        <Icons.CalendarOutlined
+          iconSize="s"
+          aria-hidden={props.accessible || undefined}
+        />
+      </LabelContainer>
+    );
+  },
 );

@@ -17,37 +17,35 @@
  * under the License.
  */
 import { ChartProps, QueryFormData, VizType } from '@superset-ui/core';
-import { supersetTheme } from '@apache-superset/core/ui';
+import { supersetTheme } from '@apache-superset/core/theme';
 import { HandlebarsQueryFormData } from '../../src/types';
 import transformProps from '../../src/plugin/transformProps';
 
-describe('Handlebars transformProps', () => {
-  const formData: HandlebarsQueryFormData = {
-    colorScheme: 'bnbColors',
-    datasource: '3__table',
-    granularitySqla: 'ds',
-    metric: 'sum__num',
-    groupby: ['name'],
-    width: 500,
-    height: 500,
-    viz_type: VizType.Handlebars,
-  };
-  const data = [{ name: 'Hulk', sum__num: 1, __timestamp: 599616000000 }];
-  const chartProps = new ChartProps<QueryFormData>({
-    formData,
-    width: 800,
-    height: 600,
-    queriesData: [{ data }],
-    theme: supersetTheme,
-  });
+const formData: HandlebarsQueryFormData = {
+  colorScheme: 'bnbColors',
+  datasource: '3__table',
+  granularitySqla: 'ds',
+  metric: 'sum__num',
+  groupby: ['name'],
+  width: 500,
+  height: 500,
+  viz_type: VizType.Handlebars,
+};
+const data = [{ name: 'Hulk', sum__num: 1, __timestamp: 599616000000 }];
+const chartProps = new ChartProps<QueryFormData>({
+  formData,
+  width: 800,
+  height: 600,
+  queriesData: [{ data }],
+  theme: supersetTheme,
+});
 
-  it('should transform chart props for viz', () => {
-    expect(transformProps(chartProps)).toEqual(
-      expect.objectContaining({
-        width: 800,
-        height: 600,
-        data,
-      }),
-    );
-  });
+test('Handlebars transformProps should transform chart props for viz', () => {
+  expect(transformProps(chartProps)).toEqual(
+    expect.objectContaining({
+      width: 800,
+      height: 600,
+      data,
+    }),
+  );
 });

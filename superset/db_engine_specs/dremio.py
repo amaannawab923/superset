@@ -24,8 +24,8 @@ from packaging.version import Version
 from sqlalchemy import types
 
 from superset.constants import TimeGrain
-from superset.db_engine_specs.base import BaseEngineSpec
-from superset.utils.hashing import md5_sha_from_str
+from superset.db_engine_specs.base import BaseEngineSpec, DatabaseCategory
+from superset.utils.hashing import hash_from_str
 
 if TYPE_CHECKING:
     from superset.models.core import Database
@@ -41,7 +41,6 @@ class DremioEngineSpec(BaseEngineSpec):
     engine_aliases = {"dremio+flight"}
     drivers = {
         "flight": "Arrow Flight driver for Dremio",
-        "pyodbc": "ODBC driver for Dremio",
     }
     default_driver = "flight"
     sqlalchemy_uri_placeholder = (
@@ -50,6 +49,48 @@ class DremioEngineSpec(BaseEngineSpec):
         "UseEncryption=true&"
         "disableCertificateVerification=true"
     )
+
+    metadata = {
+        "description": (
+            "Dremio is a data lakehouse platform for fast, self-service analytics."
+        ),
+        "logo": "dremio.png",
+        "homepage_url": "https://www.dremio.com/",
+        "categories": [DatabaseCategory.QUERY_ENGINES, DatabaseCategory.PROPRIETARY],
+        "pypi_packages": ["sqlalchemy_dremio"],
+        "connection_string": (
+            "dremio+flight://data.dremio.cloud:443/?Token={token}&UseEncryption=true"
+        ),
+        "parameters": {
+            "token": "Personal Access Token (PAT) or API token",
+        },
+        "drivers": [
+            {
+                "name": "Arrow Flight (Dremio Software)",
+                "pypi_package": "sqlalchemy_dremio",
+                "connection_string": (
+                    "dremio+flight://{username}:{password}@{host}:32010/{schema}"
+                    "?UseEncryption=true"
+                ),
+                "is_recommended": True,
+                "notes": (
+                    "For self-hosted Dremio. 32010 is Dremio's default Arrow Flight "
+                    "port. Set UseEncryption=false only if TLS is not enabled on "
+                    "the Flight endpoint."
+                ),
+            },
+            {
+                "name": "Arrow Flight (Dremio Cloud)",
+                "pypi_package": "sqlalchemy_dremio",
+                "connection_string": (
+                    "dremio+flight://data.dremio.cloud:443/"
+                    "?Token={token}&UseEncryption=true"
+                ),
+                "is_recommended": True,
+                "notes": "Authenticates with a Personal Access Token (PAT).",
+            },
+        ],
+    }
 
     _time_grain_expressions = {
         None: "{col}",
@@ -65,7 +106,8 @@ class DremioEngineSpec(BaseEngineSpec):
 
     @classmethod
     def epoch_to_dttm(cls) -> str:
-        return "TO_DATE({col})"
+        # TO_DATE drops the time of day; TO_TIMESTAMP keeps it
+        return "TO_TIMESTAMP({col})"
 
     @classmethod
     def get_allows_alias_in_select(cls, database: Database) -> bool:
@@ -104,4 +146,4 @@ class DremioEngineSpec(BaseEngineSpec):
         :param label: Expected expression label
         :return: Conditionally mutated label
         """
-        return f"{label}_{md5_sha_from_str(label)[:6]}"
+        return f"{label}_{hash_from_str(label)[:6]}"

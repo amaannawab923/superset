@@ -28,7 +28,7 @@ from superset.commands.dashboard.importers import v1
 from superset.models.core import Theme
 from superset.models.dashboard import Dashboard
 from superset.utils import json
-from tests.integration_tests.base_tests import SupersetTestCase
+from tests.integration_tests.base_tests import subjects_from_users, SupersetTestCase
 from tests.integration_tests.constants import ADMIN_USERNAME
 
 
@@ -59,7 +59,7 @@ class TestDashboardThemeIntegration(SupersetTestCase):
             dashboard_title=f"Test Dashboard {self.test_id}",
             slug=f"test-dashboard-{self.test_id}",
             position_json="{}",
-            owners=[self.get_user("admin")],
+            editors=subjects_from_users([self.get_user("admin")]),
             created_by=self.get_user("admin"),
             changed_by=self.get_user("admin"),
         )
@@ -111,7 +111,6 @@ class TestDashboardThemeIntegration(SupersetTestCase):
         data = response.get_json()
         result = data["result"]
 
-        # Verify theme is included
         assert "theme" in result
         assert result["theme"]["id"] == self.theme.id
         assert result["theme"]["theme_name"] == f"Test Theme {self.test_id}"
@@ -194,7 +193,6 @@ class TestDashboardThemeIntegration(SupersetTestCase):
         result = data["result"]
         theme_data = result["theme"]
 
-        # Verify theme data structure
         assert "id" in theme_data
         assert "theme_name" in theme_data
         assert "json_data" in theme_data
@@ -207,6 +205,8 @@ class TestDashboardThemeIntegration(SupersetTestCase):
     def test_theme_deletion_dissociates_dashboards(self):
         """Test that deleting a theme dissociates it from dashboards"""
         from superset.commands.theme.delete import DeleteThemeCommand
+
+        self.login(ADMIN_USERNAME)
 
         # Assign theme to dashboard
         self.dashboard.theme_id = self.theme.id
@@ -235,12 +235,14 @@ class TestDashboardThemeIntegration(SupersetTestCase):
         """Test that theme deletion detects dashboard usage"""
         from superset.commands.theme.delete import DeleteThemeCommand
 
+        self.login(ADMIN_USERNAME)
+
         # Create another dashboard for testing
         dashboard2 = Dashboard(
             dashboard_title=f"Test Dashboard 2 {self.test_id}",
             slug=f"test-dashboard-2-{self.test_id}",
             position_json="{}",
-            owners=[self.get_user("admin")],
+            editors=subjects_from_users([self.get_user("admin")]),
             created_by=self.get_user("admin"),
             changed_by=self.get_user("admin"),
         )
@@ -274,6 +276,8 @@ class TestDashboardThemeIntegration(SupersetTestCase):
         """Test deletion of multiple themes with dashboard associations"""
         from superset.commands.theme.delete import DeleteThemeCommand
 
+        self.login(ADMIN_USERNAME)
+
         # Create another theme
         theme2 = Theme(
             theme_name=f"Test Theme 2 {self.test_id}",
@@ -288,7 +292,7 @@ class TestDashboardThemeIntegration(SupersetTestCase):
             dashboard_title=f"Test Dashboard 2 {self.test_id}",
             slug=f"test-dashboard-2-{self.test_id}",
             position_json="{}",
-            owners=[self.get_user("admin")],
+            editors=subjects_from_users([self.get_user("admin")]),
             created_by=self.get_user("admin"),
             changed_by=self.get_user("admin"),
         )
@@ -386,7 +390,6 @@ class TestDashboardThemeIntegration(SupersetTestCase):
         theme_path = theme_files[0]
         theme_content = yaml.safe_load(contents[theme_path]())
 
-        # Verify theme content
         assert theme_content["theme_name"] == f"Test Theme {self.test_id}"
         assert theme_content["uuid"] == str(self.theme.uuid)
         assert "json_data" in theme_content

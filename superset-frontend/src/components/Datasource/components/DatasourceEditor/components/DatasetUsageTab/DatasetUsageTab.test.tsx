@@ -21,10 +21,18 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from 'spec/helpers/testing-library';
 import userEvent from '@testing-library/user-event';
 import fetchMock from 'fetch-mock';
+import { FeatureFlag, isFeatureEnabled } from '@superset-ui/core';
+import { SubjectType } from 'src/types/Subject';
 import DatasetUsageTab from '.';
+
+jest.mock('@superset-ui/core', () => ({
+  ...jest.requireActual('@superset-ui/core'),
+  isFeatureEnabled: jest.fn(),
+}));
 
 const mockChartsResponse = {
   result: [
@@ -35,11 +43,11 @@ const mockChartsResponse = {
       certified_by: 'John Doe',
       certification_details: 'Certified for production use',
       description: 'A test chart',
-      owners: [
+      editors: [
         {
-          first_name: 'Jane',
-          last_name: 'Smith',
           id: 1,
+          label: 'Jane Smith',
+          type: SubjectType.User,
         },
       ],
       changed_on_delta_humanized: '2 days ago',
@@ -62,11 +70,11 @@ const mockChartsResponse = {
       id: 2,
       slice_name: 'Test Chart 2',
       url: '/explore/2/',
-      owners: [
+      editors: [
         {
-          first_name: 'Bob',
-          last_name: 'Johnson',
           id: 2,
+          label: 'Bob Johnson',
+          type: SubjectType.User,
         },
       ],
       changed_on_delta_humanized: '1 day ago',
@@ -119,16 +127,21 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  fetchMock.reset();
+  fetchMock.clearHistory().removeRoutes();
   jest.clearAllMocks();
+  jest.mocked(isFeatureEnabled).mockReturnValue(false);
   // Mock scrollTo for all tests
   Element.prototype.scrollTo = jest.fn();
 });
 
 afterEach(() => {
-  fetchMock.restore();
+  fetchMock.clearHistory().removeRoutes();
   // Restore original scrollTo implementation after each test
   Element.prototype.scrollTo = originalScrollTo;
+  // Restore console.error if it was spied on
+  if (jest.isMockFunction(console.error)) {
+    (console.error as jest.Mock).mockRestore();
+  }
 });
 
 test('renders empty state when no charts provided', () => {
@@ -186,8 +199,8 @@ test('renders correct column headers', async () => {
     const chartHeader = screen
       .getAllByText('Chart')
       .find(el => el.closest('th'));
-    const ownersHeader = screen
-      .getAllByText('Chart owners')
+    const editorsHeader = screen
+      .getAllByText('Chart editors')
       .find(el => el.closest('th'));
     const lastModifiedHeader = screen
       .getAllByText('Last modified')
@@ -197,7 +210,7 @@ test('renders correct column headers', async () => {
       .find(el => el.closest('th'));
 
     expect(chartHeader).toBeInTheDocument();
-    expect(ownersHeader).toBeInTheDocument();
+    expect(editorsHeader).toBeInTheDocument();
     expect(lastModifiedHeader).toBeInTheDocument();
     expect(dashboardHeader).toBeInTheDocument();
   });
@@ -235,8 +248,8 @@ test('enables sorting for Chart and Last modified columns', async () => {
       .find(el => el.closest('th'))
       ?.closest('th');
 
-    const ownersHeader = screen
-      .getAllByText('Chart owners')
+    const editorsHeader = screen
+      .getAllByText('Chart editors')
       .find(el => el.closest('th'))
       ?.closest('th');
 
@@ -247,7 +260,7 @@ test('enables sorting for Chart and Last modified columns', async () => {
 
     expect(chartHeader).toHaveClass('ant-table-column-has-sorters');
     expect(lastModifiedHeader).toHaveClass('ant-table-column-has-sorters');
-    expect(ownersHeader).not.toHaveClass('ant-table-column-has-sorters');
+    expect(editorsHeader).not.toHaveClass('ant-table-column-has-sorters');
     expect(dashboardHeader).not.toHaveClass('ant-table-column-has-sorters');
   });
 });
@@ -270,7 +283,7 @@ test('shows loading state during pagination fetch', async () => {
   expect(screen.queryByLabelText('Loading')).not.toBeInTheDocument();
 
   // Find next page button
-  const nextButton = screen.getByTitle('Next Page');
+  const nextButton = screen.getByRole('button', { name: 'Next Page' });
 
   await userEvent.click(nextButton);
 
@@ -306,7 +319,7 @@ test('calls onFetchCharts with correct pagination parameters', async () => {
     totalCount: 100,
   });
 
-  const nextButton = screen.getByTitle('Next Page');
+  const nextButton = screen.getByRole('button', { name: 'Next Page' });
 
   await userEvent.click(nextButton);
 
@@ -332,7 +345,7 @@ test('shows error toast when fetch fails', async () => {
     totalCount: 100,
   });
 
-  const nextButton = screen.getByTitle('Next Page');
+  const nextButton = screen.getByRole('button', { name: 'Next Page' });
 
   await userEvent.click(nextButton);
 
@@ -357,11 +370,10 @@ test('handles slow network without race condition', async () => {
     totalCount: 100,
   });
 
-  const nextButton = screen.getByTitle('Next Page');
+  const nextButton = screen.getByRole('button', { name: 'Next Page' });
 
   await userEvent.click(nextButton);
 
-  // Should be loading
   await waitFor(() => {
     expect(screen.getByLabelText('Loading')).toBeInTheDocument();
   });
@@ -398,11 +410,10 @@ test('scrolls to top after data loads, not before', async () => {
     totalCount: 100,
   });
 
-  const nextButton = screen.getByTitle('Next Page');
+  const nextButton = screen.getByRole('button', { name: 'Next Page' });
 
   await userEvent.click(nextButton);
 
-  // Should be loading
   await waitFor(() => {
     expect(screen.getByLabelText('Loading')).toBeInTheDocument();
   });
@@ -469,11 +480,10 @@ test('cleans up animation frame on unmount during loading', async () => {
     totalCount: 100,
   });
 
-  const nextButton = screen.getByTitle('Next Page');
+  const nextButton = screen.getByRole('button', { name: 'Next Page' });
 
   await userEvent.click(nextButton);
 
-  // Should be loading
   await waitFor(() => {
     expect(screen.getByLabelText('Loading')).toBeInTheDocument();
   });
@@ -497,4 +507,280 @@ test('cleans up animation frame on unmount during loading', async () => {
   expect(cancelAnimationFrameSpy).toHaveBeenCalled();
 
   cancelAnimationFrameSpy.mockRestore();
+});
+
+test('handles AbortError without setState after unmount', async () => {
+  const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation();
+
+  let rejectPromise: (reason?: any) => void;
+  const abortedPromise = new Promise((_, reject) => {
+    rejectPromise = reject;
+  });
+
+  const mockOnFetchCharts = jest.fn(() => abortedPromise);
+
+  const { unmount } = setupTest({
+    onFetchCharts: mockOnFetchCharts,
+    totalCount: 100,
+  });
+
+  const nextButton = screen.getByRole('button', { name: 'Next Page' });
+  await userEvent.click(nextButton);
+
+  await waitFor(() => {
+    expect(screen.getByLabelText('Loading')).toBeInTheDocument();
+  });
+
+  // Unmount while loading
+  unmount();
+
+  // Reject with AbortError after unmount
+  const abortError = new Error('The operation was aborted');
+  abortError.name = 'AbortError';
+  rejectPromise!(abortError);
+
+  // Flush pending promises and animation frames
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  // CRITICAL: No setState warnings
+  expect(consoleErrorSpy).not.toHaveBeenCalledWith(
+    expect.stringContaining('setState'),
+  );
+  expect(consoleErrorSpy).not.toHaveBeenCalledWith(
+    expect.stringContaining('unmounted component'),
+  );
+
+  consoleErrorSpy.mockRestore();
+});
+
+test('can search charts by chart name', async () => {
+  setupTest();
+
+  await waitFor(() => {
+    expect(screen.getByText('Test Chart 1')).toBeInTheDocument();
+    expect(screen.getByText('Test Chart 2')).toBeInTheDocument();
+  });
+
+  const searchInput = screen.getByPlaceholderText(
+    'Search charts by name, editor, or dashboard',
+  );
+  expect(searchInput).toBeInTheDocument();
+
+  await userEvent.type(searchInput, 'Chart 1');
+
+  await waitFor(() => {
+    expect(screen.getByText('Test Chart 1')).toBeInTheDocument();
+    expect(screen.queryByText('Test Chart 2')).not.toBeInTheDocument();
+  });
+
+  await userEvent.clear(searchInput);
+
+  await waitFor(() => {
+    expect(screen.getByText('Test Chart 1')).toBeInTheDocument();
+    expect(screen.getByText('Test Chart 2')).toBeInTheDocument();
+  });
+});
+
+test('can search charts by editor name', async () => {
+  setupTest();
+
+  await waitFor(() => {
+    expect(screen.getByText('Test Chart 1')).toBeInTheDocument();
+  });
+
+  const searchInput = screen.getByPlaceholderText(
+    'Search charts by name, editor, or dashboard',
+  );
+
+  await userEvent.type(searchInput, 'Bob');
+
+  await waitFor(() => {
+    expect(screen.queryByText('Test Chart 1')).not.toBeInTheDocument();
+    expect(screen.getByText('Test Chart 2')).toBeInTheDocument();
+  });
+});
+
+test('can search charts by dashboard title', async () => {
+  setupTest();
+
+  await waitFor(() => {
+    expect(screen.getByText('Test Chart 1')).toBeInTheDocument();
+  });
+
+  const searchInput = screen.getByPlaceholderText(
+    'Search charts by name, editor, or dashboard',
+  );
+
+  await userEvent.type(searchInput, 'Test Dashboard');
+
+  await waitFor(() => {
+    expect(screen.getByText('Test Chart 1')).toBeInTheDocument();
+    expect(screen.queryByText('Test Chart 2')).not.toBeInTheDocument();
+  });
+});
+
+test('chart search is case-insensitive', async () => {
+  setupTest();
+
+  await waitFor(() => {
+    expect(screen.getByText('Test Chart 1')).toBeInTheDocument();
+  });
+
+  const searchInput = screen.getByPlaceholderText(
+    'Search charts by name, editor, or dashboard',
+  );
+
+  await userEvent.type(searchInput, 'CHART 1');
+
+  await waitFor(() => {
+    expect(screen.getByText('Test Chart 1')).toBeInTheDocument();
+    expect(screen.queryByText('Test Chart 2')).not.toBeInTheDocument();
+  });
+});
+
+test('shows No items when search has no results', async () => {
+  setupTest();
+
+  await waitFor(() => {
+    expect(screen.getByText('Test Chart 1')).toBeInTheDocument();
+  });
+
+  const searchInput = screen.getByPlaceholderText(
+    'Search charts by name, editor, or dashboard',
+  );
+
+  await userEvent.type(searchInput, 'nonexistent chart');
+
+  await waitFor(() => {
+    expect(screen.queryByText('Test Chart 1')).not.toBeInTheDocument();
+    expect(screen.queryByText('Test Chart 2')).not.toBeInTheDocument();
+    expect(screen.getByText('No items')).toBeInTheDocument();
+  });
+});
+
+test('hides pagination when searching and restores it when cleared', async () => {
+  setupTest();
+
+  await waitFor(() => {
+    expect(screen.getByText('Test Chart 1')).toBeInTheDocument();
+    expect(screen.getByText('Test Chart 2')).toBeInTheDocument();
+  });
+
+  // Pagination is visible when not searching (check for page number listitem)
+  expect(screen.getByRole('button', { name: 'Page 1' })).toBeInTheDocument();
+
+  const searchInput = screen.getByPlaceholderText(
+    'Search charts by name, editor, or dashboard',
+  );
+
+  await userEvent.type(searchInput, 'Chart 1');
+
+  // Only matching chart is shown
+  await waitFor(() => {
+    expect(screen.getByText('Test Chart 1')).toBeInTheDocument();
+    expect(screen.queryByText('Test Chart 2')).not.toBeInTheDocument();
+  });
+
+  // Pagination is hidden while searching
+  expect(
+    screen.queryByRole('button', { name: 'Next Page' }),
+  ).not.toBeInTheDocument();
+
+  await userEvent.clear(searchInput);
+
+  // Both charts are visible again after clearing search
+  await waitFor(() => {
+    expect(screen.getByText('Test Chart 1')).toBeInTheDocument();
+    expect(screen.getByText('Test Chart 2')).toBeInTheDocument();
+  });
+
+  // Pagination is restored
+  expect(screen.getByRole('button', { name: 'Page 1' })).toBeInTheDocument();
+});
+
+const dependencyNotice =
+  'Archived charts and dashboards may still depend on this dataset, including assets you cannot view. Archiving or permanently deleting this dataset can prevent those assets from working after they are recovered.';
+
+test.each([false, true])(
+  'shows the dependency notice with soft delete enabled (empty: %s)',
+  empty => {
+    jest
+      .mocked(isFeatureEnabled)
+      .mockImplementation(flag => flag === FeatureFlag.SoftDelete);
+    setupTest(empty ? { charts: [], totalCount: 0 } : {});
+
+    expect(screen.getByRole('alert')).toHaveTextContent(dependencyNotice);
+    expect(
+      within(screen.getByRole('alert')).queryByRole('button'),
+    ).not.toBeInTheDocument();
+  },
+);
+
+test('omits the dependency notice with soft delete disabled', () => {
+  setupTest();
+  expect(screen.queryByText(dependencyNotice)).not.toBeInTheDocument();
+});
+
+test('labels archived charts and dashboards without navigation or edit attribution', () => {
+  setupTest({
+    charts: [
+      {
+        ...mockChartsResponse.result[0],
+        slice_name: 'Archived chart',
+        deleted_at: '2024-08-13T10:00:00Z',
+        deleted_at_delta_humanized: 'an hour ago',
+        changed_by: { id: 99, first_name: 'Previous', last_name: 'Editor' },
+        dashboards: [
+          { id: 10, dashboard_title: 'Archived dashboard', archived: true },
+          { id: 11, dashboard_title: 'Live dashboard' },
+        ],
+      },
+      {
+        ...mockChartsResponse.result[1],
+        dashboards: [
+          {
+            id: 12,
+            dashboard_title: 'Another archived dashboard',
+            archived: true,
+          },
+        ],
+      },
+    ],
+  });
+
+  const archivedTitle = screen.getByTestId('Archived chart-usage-chart-title');
+  expect(archivedTitle.closest('a')).toBeNull();
+  // The marker sits beside the ellipsized title so long names cannot clip it.
+  expect(archivedTitle).toHaveClass('archived-chart-title');
+  expect(archivedTitle.nextElementSibling).toHaveAttribute(
+    'aria-label',
+    'Archived',
+  );
+  expect(archivedTitle.nextElementSibling).toHaveTextContent('(archived)');
+  expect(screen.getByText('Archived dashboard').closest('a')).toBeNull();
+  expect(
+    screen.getByText('Another archived dashboard').closest('a'),
+  ).toBeNull();
+  expect(screen.getByRole('link', { name: /Live dashboard/ })).toHaveAttribute(
+    'href',
+    '/dashboard/11',
+  );
+  expect(screen.getByRole('link', { name: 'Test Chart 2' })).toHaveAttribute(
+    'href',
+    '/explore/2/',
+  );
+  expect(screen.getAllByLabelText('Archived')).toHaveLength(3);
+  const archivedDate = screen.getByText('an hour ago');
+  expect(archivedDate.previousElementSibling).toHaveTextContent('Archived');
+  expect(screen.queryByText('Previous Editor')).not.toBeInTheDocument();
+  expect(screen.queryByText('2 days ago')).not.toBeInTheDocument();
+});
+
+test('renders charts without dashboard metadata', () => {
+  setupTest({
+    charts: [{ ...mockChartsResponse.result[0], dashboards: undefined }],
+  });
+  expect(
+    screen.getByRole('link', { name: /Test Chart 1/ }),
+  ).toBeInTheDocument();
 });

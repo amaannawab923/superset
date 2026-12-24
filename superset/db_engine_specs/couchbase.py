@@ -32,6 +32,7 @@ from superset.db_engine_specs.base import (
     BasicParametersMixin,
     BasicParametersType as BaseBasicParametersType,
     BasicPropertiesType as BaseBasicPropertiesType,
+    DatabaseCategory,
 )
 from superset.errors import ErrorLevel, SupersetError, SupersetErrorType
 from superset.utils.network import is_hostname_valid, is_port_open
@@ -85,6 +86,50 @@ class CouchbaseEngineSpec(BasicParametersMixin, BaseEngineSpec):
         "couchbase://user:password@host[:port]?truststorepath=value?ssl=value"
     )
     parameters_schema = CouchbaseParametersSchema()
+
+    metadata = {
+        "description": (
+            "Couchbase is a distributed NoSQL document database with SQL++ support."
+        ),
+        "logo": "couchbase.svg",
+        "homepage_url": "https://www.couchbase.com/",
+        "categories": [DatabaseCategory.SEARCH_NOSQL, DatabaseCategory.OPEN_SOURCE],
+        "pypi_packages": ["couchbase-sqlalchemy"],
+        "connection_string": "couchbase://{username}:{password}@{host}:{port}?ssl=true",
+        "default_port": 8091,
+        "parameters": {
+            "username": "Couchbase username",
+            "password": "Couchbase password",
+            "host": "Couchbase host or connection string for cloud",
+            "port": "Couchbase port (default 8091)",
+            "database": "Couchbase database/bucket name",
+        },
+        "drivers": [
+            {
+                "name": "couchbase-sqlalchemy",
+                "pypi_package": "couchbase-sqlalchemy",
+                "connection_string": (
+                    "couchbase://{username}:{password}@{host}:{port}?ssl=true"
+                ),
+                "is_recommended": True,
+            },
+        ],
+        "known_incompatibilities": [
+            {
+                "dependency": "SQLAlchemy 2.0",
+                "reason": (
+                    "couchbase-sqlalchemy (latest PyPI release 1.0.3, and its main "
+                    "branch) hard-pins sqlalchemy>=1.3.0,<2.0; installing it into a "
+                    "Superset environment downgrades SQLAlchemy to 1.4 and breaks "
+                    "Superset."
+                ),
+                "tracking_url": (
+                    "https://github.com/couchbase/couchbase-sqlalchemy/issues/3"
+                ),
+                "since": "2026-10-27",
+            }
+        ],
+    }
 
     _time_grain_expressions = {
         None: "{col}",
@@ -145,14 +190,16 @@ class CouchbaseEngineSpec(BasicParametersMixin, BaseEngineSpec):
                 port=parameters.get("port"),
                 query=query_params,
             )
-        print(uri)
-        return str(uri)
+        # SQLAlchemy 2.0 made URL.__str__() hide the password by default
+        # (it rendered in full under 1.4); render_as_string(hide_password=
+        # False) is required here since this URI is stored/used to actually
+        # connect, not just displayed.
+        return uri.render_as_string(hide_password=False)
 
     @classmethod
     def get_parameters_from_uri(
         cls, uri: str, encrypted_extra: Optional[dict[str, Any]] = None
     ) -> BaseBasicParametersType:
-        print("get_parameters is called : ", uri)
         url = make_url_safe(uri)
         query = {
             key: value
@@ -254,4 +301,7 @@ class CouchbaseEngineSpec(BasicParametersMixin, BaseEngineSpec):
         """
         Return the configured schema.
         """
+        if not sqlalchemy_uri.database:
+            return None
+
         return parse.unquote(sqlalchemy_uri.database)

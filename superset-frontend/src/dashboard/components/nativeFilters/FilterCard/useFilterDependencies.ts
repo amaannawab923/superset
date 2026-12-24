@@ -18,17 +18,45 @@
  */
 import { ensureIsArray, Filter } from '@superset-ui/core';
 import { useSelector } from 'react-redux';
+import { useMemo } from 'react';
+import { createSelector } from '@reduxjs/toolkit';
 import { RootState } from 'src/dashboard/types';
+import { FilterElement } from '../FilterBar/FilterControls/types';
 
-export const useFilterDependencies = (filter: Filter) => {
-  const filterDependencyIds = ensureIsArray(filter.cascadeParentIds);
-  return useSelector<RootState, Filter[]>(state => {
-    if (filterDependencyIds.length === 0) {
-      return [];
-    }
-    return filterDependencyIds.reduce((acc: Filter[], filterDependencyId) => {
-      acc.push(state.nativeFilters.filters[filterDependencyId] as Filter);
-      return acc;
-    }, []);
-  });
+const EMPTY_ARRAY: Filter[] = [];
+
+const makeSelectFilterDependencies = (filterDependencyIds: string[]) =>
+  createSelector(
+    (state: RootState) => state.nativeFilters.filters,
+    // Display-only localized filter names (SIP-161), keyed by filter id. The
+    // card shows parent (dependency) names, so overlay `localizedName` here too
+    // -- mirroring the filter bar's `useFilters` seam. The canonical `name` the
+    // slice carries is left untouched.
+    (state: RootState) => state.dashboardInfo?.localized_native_filter_names,
+    (filters, localizedNativeFilterNames): Filter[] => {
+      if (filterDependencyIds.length === 0) {
+        return EMPTY_ARRAY;
+      }
+      return filterDependencyIds
+        .map(id => {
+          const filter = filters[id] as Filter;
+          if (!filter) {
+            return filter;
+          }
+          const localizedName = localizedNativeFilterNames?.[id];
+          return localizedName ? { ...filter, localizedName } : filter;
+        })
+        .filter(Boolean);
+    },
+  );
+
+export const useFilterDependencies = (filter: FilterElement) => {
+  const filterDependencyIds = ensureIsArray(filter.cascadeParentIds ?? []);
+
+  const selectFilterDependencies = useMemo(
+    () => makeSelectFilterDependencies(filterDependencyIds),
+    [filterDependencyIds.join(',')],
+  );
+
+  return useSelector(selectFilterDependencies);
 };

@@ -18,8 +18,8 @@
  */
 import { useEffect, useState } from 'react';
 import { extendedDayjs } from '@superset-ui/core/utils/dates';
-import { t } from '@superset-ui/core';
-import { styled } from '@apache-superset/core/ui';
+import { t } from '@apache-superset/core/translation';
+import { styled } from '@apache-superset/core/theme';
 import { setItem, LocalStorageKeys } from 'src/utils/localStorageHelpers';
 import { Link } from 'react-router-dom';
 import { ListViewCard } from '@superset-ui/core/components';
@@ -32,6 +32,7 @@ import {
 } from 'src/views/CRUD/utils';
 import { Chart } from 'src/types/Chart';
 import { Icons } from '@superset-ui/core/components/Icons';
+import { useIsMobile } from 'src/hooks/useIsMobile';
 import SubMenu from './SubMenu';
 import EmptyState from './EmptyState';
 import { WelcomeTable, RecentActivity } from './types';
@@ -55,6 +56,7 @@ type ActivityObject =
   | SavedQueryObject;
 
 interface ActivityProps {
+  canSqlLab: boolean;
   user: {
     userId: string | number;
   };
@@ -62,6 +64,8 @@ interface ActivityProps {
   setActiveChild: (arg0: string) => void;
   activityData: ActivityData;
   isFetchingActivityData: boolean;
+  /** Bumped by the parent after a delete, so the Edited tab refetches too. */
+  refreshKey?: number;
 }
 
 const Styles = styled.div`
@@ -74,9 +78,26 @@ const Styles = styled.div`
 const UNTITLED = t('[Untitled]');
 const UNKNOWN_TIME = t('Unknown');
 
+// Dashboards are the only activity entities viewable in the mobile
+// consumption experience; charts and saved queries link to unsupported views
+const isDashboardEntity = (entity: ActivityObject) =>
+  'dashboard_title' in entity ||
+  ('item_type' in entity && entity.item_type === 'dashboard');
+
 const getEntityTitle = (entity: ActivityObject) => {
-  if ('dashboard_title' in entity) return entity.dashboard_title || UNTITLED;
-  if ('slice_name' in entity) return entity.slice_name || UNTITLED;
+  // Entities from the chart/dashboard APIs carry a locale-resolved name
+  // alongside the canonical one; entities from the activity log arrive with
+  // item_title already resolved.
+  if ('dashboard_title' in entity) {
+    const localized =
+      'localized_title' in entity ? entity.localized_title : undefined;
+    return localized || entity.dashboard_title || UNTITLED;
+  }
+  if ('slice_name' in entity) {
+    const localized =
+      'localized_name' in entity ? entity.localized_name : undefined;
+    return localized || entity.slice_name || UNTITLED;
+  }
   if ('label' in entity) return entity.label || UNTITLED;
   return entity.item_title || UNTITLED;
 };
@@ -121,24 +142,36 @@ export default function ActivityTable({
   setActiveChild,
   activityData,
   user,
+  canSqlLab,
   isFetchingActivityData,
+  refreshKey,
 }: ActivityProps) {
   const [editedCards, setEditedCards] = useState<ActivityData[]>();
   const [isFetchingEditedCards, setIsFetchingEditedCards] = useState(false);
-
-  const getEditedCards = () => {
-    setIsFetchingEditedCards(true);
-    getEditedObjects(user.userId).then(r => {
-      setEditedCards([...r.editedChart, ...r.editedDash]);
-      setIsFetchingEditedCards(false);
-    });
-  };
+  const isMobile = useIsMobile();
 
   useEffect(() => {
+    let isMounted = true;
+
     if (activeChild === TableTab.Edited) {
-      getEditedCards();
+      setIsFetchingEditedCards(true);
+      getEditedObjects(user.userId).then(r => {
+        if (!isMounted) return;
+        // `getEditedObjects` swallows errors via `.catch(err => err)` and
+        // returns the raw error object, which has no `editedChart` /
+        // `editedDash` arrays. Guard against that so spreading can't throw.
+        const editedChart = Array.isArray(r?.editedChart) ? r.editedChart : [];
+        const editedDash = Array.isArray(r?.editedDash) ? r.editedDash : [];
+        setEditedCards([...editedChart, ...editedDash]);
+        setIsFetchingEditedCards(false);
+      });
     }
-  }, [activeChild]);
+
+    return () => {
+      isMounted = false;
+      setIsFetchingEditedCards(false);
+    };
+  }, [activeChild, user.userId, refreshKey]);
 
   const tabs = [
     {
@@ -169,30 +202,36 @@ export default function ActivityTable({
       },
     });
   }
-  const renderActivity = () => {
-    const activities =
-      (activeChild === TableTab.Edited
-        ? editedCards
-        : activityData[activeChild as keyof ActivityData]) ?? [];
-    return activities.map((entity: ActivityObject) => {
+  const rawActivities =
+    (activeChild === TableTab.Edited
+      ? editedCards
+      : activityData[activeChild as keyof ActivityData]) ?? [];
+  const activities = isMobile
+    ? rawActivities.filter(isDashboardEntity)
+    : rawActivities;
+
+  const renderActivity = () =>
+    activities.map((entity: ActivityObject) => {
       const url = getEntityUrl(entity);
       const lastActionOn = getEntityLastActionOn(entity);
+      const card = (
+        <ListViewCard
+          cover={<></>}
+          url={url}
+          title={getEntityTitle(entity)}
+          description={lastActionOn}
+          avatar={getEntityIcon(entity)}
+          actions={null}
+        />
+      );
+      // Saved queries open in SQL Lab, which this user can't reach.
+      const linkable = canSqlLab || !('sql' in entity);
       return (
         <CardStyles key={url}>
-          <Link to={url}>
-            <ListViewCard
-              cover={<></>}
-              url={url}
-              title={getEntityTitle(entity)}
-              description={lastActionOn}
-              avatar={getEntityIcon(entity)}
-              actions={null}
-            />
-          </Link>
+          {linkable ? <Link to={url}>{card}</Link> : card}
         </CardStyles>
       );
     });
-  };
 
   if ((isFetchingEditedCards && !editedCards) || isFetchingActivityData) {
     return <LoadingCards />;
@@ -204,13 +243,16 @@ export default function ActivityTable({
         tabs={tabs}
         backgroundColor="transparent"
       />
-      {Number(activityData[activeChild as keyof ActivityData]?.length) > 0 ||
-      (activeChild === TableTab.Edited && editedCards?.length) ? (
+      {activities.length > 0 ? (
         <CardContainer className="recentCards">
           {renderActivity()}
         </CardContainer>
       ) : (
-        <EmptyState tableName={WelcomeTable.Recents} tab={activeChild} />
+        <EmptyState
+          tableName={WelcomeTable.Recents}
+          tab={activeChild}
+          canSqlLab={canSqlLab}
+        />
       )}
     </Styles>
   );

@@ -16,9 +16,13 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { GenericDataType } from '@apache-superset/core/api/core';
+import { GenericDataType } from '@apache-superset/core/common';
 import { noOp } from 'src/utils/common';
-import { DEFAULT_FORM_DATA, PluginFilterSelectChartProps } from './types';
+import {
+  DEFAULT_FORM_DATA,
+  PluginFilterSelectChartProps,
+  PluginFilterSelectQueryFormData,
+} from './types';
 
 export default function transformProps(
   chartProps: PluginFilterSelectChartProps,
@@ -35,8 +39,12 @@ export default function transformProps(
     filterState,
     isRefreshing,
     inputRef,
+    ownState,
   } = chartProps;
-  const newFormData = { ...DEFAULT_FORM_DATA, ...formData };
+  const newFormData = {
+    ...DEFAULT_FORM_DATA,
+    ...(formData as PluginFilterSelectQueryFormData),
+  };
   const {
     setDataMask = noOp,
     setHoveredFilter = noOp,
@@ -45,7 +53,11 @@ export default function transformProps(
     unsetFocusedFilter = noOp,
     setFilterActive = noOp,
     clearAllTrigger,
+    restoredDataMask,
     onClearAllComplete,
+    cascadeReinitPending,
+    cascadeReinitTrigger,
+    onCascadeReinitComplete,
   } = hooks;
   const [queryData] = queriesData;
   const { colnames = [], coltypes = [], data = [] } = queryData || {};
@@ -56,6 +68,9 @@ export default function transformProps(
 
   return {
     filterState,
+    // What this filter is currently scoped by server-side, which outlives any
+    // one mount of this plugin: a search is held in the filter's data mask.
+    appliedOwnState: ownState,
     coltypeMap,
     appSection,
     width,
@@ -74,6 +89,10 @@ export default function transformProps(
     filterBarOrientation: displaySettings?.filterBarOrientation,
     isOverflowingFilterBar: displaySettings?.isOverflowingFilterBar,
     clearAllTrigger,
+    restoredDataMask,
     onClearAllComplete,
+    cascadeReinitPending,
+    cascadeReinitTrigger,
+    onCascadeReinitComplete,
   };
 }

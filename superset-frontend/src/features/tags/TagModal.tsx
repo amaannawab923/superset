@@ -28,8 +28,9 @@ import {
   Input,
   Modal,
 } from '@superset-ui/core/components';
-import { t, SupersetClient } from '@superset-ui/core';
-import { styled, useTheme } from '@apache-superset/core/ui';
+import { t } from '@apache-superset/core/translation';
+import { SupersetClient } from '@superset-ui/core';
+import { styled, useTheme } from '@apache-superset/core/theme';
 import { Tag } from 'src/views/CRUD/types';
 import { fetchObjectsByTagIds } from 'src/features/tags/tags';
 import { ModalTitleWithIcon } from 'src/components/ModalTitleWithIcon';
@@ -87,6 +88,7 @@ const TagModal: FC<TagModalProps> = ({
   const theme = useTheme();
 
   const isEditMode = !!editTag;
+  const disableSave = tagName.trim().length === 0;
 
   const clearResources = () => {
     setDashboardsToTag([]);
@@ -100,6 +102,11 @@ const TagModal: FC<TagModalProps> = ({
     setDashboardsToTag([]);
     setChartsToTag([]);
     setSavedQueriesToTag([]);
+  };
+
+  const handleHide = () => {
+    if (clearOnHide) clearTagForm();
+    onHide();
   };
 
   useEffect(() => {
@@ -129,7 +136,7 @@ const TagModal: FC<TagModalProps> = ({
           setChartsToTag(resourceMap[TaggableResources.Chart]);
           setSavedQueriesToTag(resourceMap[TaggableResources.SavedQuery]);
         },
-        (error: Response) => {
+        (_error: Response) => {
           addDangerToast('Error Fetching Tagged Objects');
         },
       );
@@ -157,6 +164,7 @@ const TagModal: FC<TagModalProps> = ({
         },
       ],
       page,
+      page_size: pageSize,
       order_column: orderColumn,
     });
 
@@ -224,6 +232,8 @@ const TagModal: FC<TagModalProps> = ({
     setDescription(ev.target.value);
 
   const onSave = () => {
+    if (disableSave) return;
+
     const dashboards = dashboardsToTag.map(dash => ['dashboard', dash.value]);
     const charts = chartsToTag.map(chart => ['chart', chart.value]);
     const savedQueries = savedQueriesToTag.map(q => ['query', q.value]);
@@ -274,23 +284,21 @@ const TagModal: FC<TagModalProps> = ({
           title={isEditMode ? t('Edit Tag') : t('Create Tag')}
         />
       }
-      onHide={() => {
-        if (clearOnHide) clearTagForm();
-        onHide();
-      }}
+      onHide={handleHide}
       show={show}
       footer={
         <div>
           <Button
             data-test="modal-save-dashboard-button"
             buttonStyle="secondary"
-            onClick={onHide}
+            onClick={handleHide}
           >
             {t('Cancel')}
           </Button>
           <Button
             data-test="modal-save-dashboard-button"
             buttonStyle="primary"
+            disabled={disableSave}
             onClick={onSave}
           >
             {t('Save')}
@@ -300,19 +308,25 @@ const TagModal: FC<TagModalProps> = ({
     >
       <StyledModalBody>
         <Flex vertical gap={theme.sizeUnit}>
-          <FormLabel htmlFor="tag-name">{t('Tag name')}</FormLabel>
+          <FormLabel htmlFor="tag-name" required>
+            {t('Tag name')}
+          </FormLabel>
           <Input
             id="tag-name"
             className="tag-input"
             onChange={handleTagNameChange}
             placeholder={t('Name of your tag')}
+            required
             value={tagName}
           />
         </Flex>
 
         <Flex vertical gap={theme.sizeUnit}>
-          <FormLabel>{t('Description')}</FormLabel>
+          <FormLabel htmlFor="tag-description">
+            {t('Tag description')}
+          </FormLabel>
           <Input
+            id="tag-description"
             className="tag-input"
             onChange={handleDescriptionChange}
             placeholder={t('Add description of your tag')}
@@ -325,12 +339,13 @@ const TagModal: FC<TagModalProps> = ({
           ariaLabel={t('Select dashboards')}
           mode="multiple"
           name="dashboards"
-          // @ts-ignore
+          // @ts-expect-error
           value={dashboardsToTag}
           options={loadDashboards}
           onChange={value =>
             handleOptionChange(TaggableResources.Dashboard, value)
           }
+          getPopupContainer={() => document.body}
           header={<FormLabel>{t('Dashboards')}</FormLabel>}
           allowClear
         />
@@ -339,10 +354,11 @@ const TagModal: FC<TagModalProps> = ({
           ariaLabel={t('Select charts')}
           mode="multiple"
           name="charts"
-          // @ts-ignore
+          // @ts-expect-error
           value={chartsToTag}
           options={loadCharts}
           onChange={value => handleOptionChange(TaggableResources.Chart, value)}
+          getPopupContainer={() => document.body}
           header={<FormLabel>{t('Charts')}</FormLabel>}
           allowClear
         />
@@ -351,12 +367,13 @@ const TagModal: FC<TagModalProps> = ({
           ariaLabel={t('Select saved queries')}
           mode="multiple"
           name="savedQueries"
-          // @ts-ignore
+          // @ts-expect-error
           value={savedQueriesToTag}
           options={loadQueries}
           onChange={value =>
             handleOptionChange(TaggableResources.SavedQuery, value)
           }
+          getPopupContainer={() => document.body}
           header={<FormLabel>{t('Saved queries')}</FormLabel>}
           allowClear
         />

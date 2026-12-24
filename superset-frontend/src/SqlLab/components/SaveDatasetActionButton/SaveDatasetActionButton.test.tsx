@@ -17,49 +17,64 @@
  * under the License.
  */
 import { render, screen, userEvent } from 'spec/helpers/testing-library';
-import { Menu } from '@superset-ui/core/components/Menu';
 import SaveDatasetActionButton from 'src/SqlLab/components/SaveDatasetActionButton';
 
-const overlayMenu = (
-  <Menu items={[{ label: 'Save dataset', key: 'save-dataset' }]} />
-);
+test('renders a split save button', async () => {
+  const onSaveAsExplore = jest.fn();
+  render(
+    <SaveDatasetActionButton
+      setShowSave={() => true}
+      onSaveAsExplore={onSaveAsExplore}
+      canSaveDataset
+    />,
+  );
 
-// eslint-disable-next-line no-restricted-globals -- TODO: Migrate from describe blocks
-describe('SaveDatasetActionButton', () => {
-  test('renders a split save button', async () => {
-    render(
-      <SaveDatasetActionButton
-        setShowSave={() => true}
-        overlayMenu={overlayMenu}
-      />,
-    );
-
-    const saveBtn = screen.getByRole('button', { name: /save/i });
-    const caretBtn = screen.getByRole('button', { name: /down/i });
-
-    expect(
-      await screen.findByRole('button', { name: /save/i }),
-    ).toBeInTheDocument();
-    expect(saveBtn).toBeVisible();
-    expect(caretBtn).toBeVisible();
+  const saveBtn = screen.getByRole('button', { name: 'Save' });
+  const saveDatasetBtn = screen.getByRole('button', {
+    name: /save dataset/i,
   });
 
-  test('renders a "save dataset" dropdown menu item when user clicks caret button', async () => {
-    render(
-      <SaveDatasetActionButton
-        setShowSave={() => true}
-        overlayMenu={overlayMenu}
-      />,
-    );
+  expect(
+    await screen.findByRole('button', { name: 'Save' }),
+  ).toBeInTheDocument();
+  expect(saveBtn).toBeVisible();
+  expect(saveDatasetBtn).toBeVisible();
+});
 
-    const caretBtn = screen.getByRole('button', { name: /down/i });
-    expect(
-      await screen.findByRole('button', { name: /down/i }),
-    ).toBeInTheDocument();
-    userEvent.click(caretBtn);
+test('disables only the dataset button when canSaveDataset is false', () => {
+  const onSaveAsExplore = jest.fn();
+  render(
+    <SaveDatasetActionButton
+      setShowSave={() => true}
+      onSaveAsExplore={onSaveAsExplore}
+      canSaveDataset={false}
+    />,
+  );
 
-    const saveDatasetMenuItem = screen.getByText(/save dataset/i);
+  // Saving the query needs no results.
+  expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: /save dataset/i })).toBeDisabled();
+});
 
-    expect(saveDatasetMenuItem).toBeInTheDocument();
+test('disables the save dataset button when the query did not run successfully', async () => {
+  render(
+    <SaveDatasetActionButton
+      setShowSave={() => true}
+      onSaveAsExplore={jest.fn()}
+      canSaveDataset={false}
+    />,
+  );
+
+  const saveDatasetBtn = screen.getByRole('button', {
+    name: /save dataset/i,
   });
+  expect(saveDatasetBtn).toBeDisabled();
+
+  // the disabled button is wrapped in a span so the tooltip still triggers
+  await userEvent.hover(saveDatasetBtn.parentElement as HTMLElement);
+  expect(
+    await screen.findByRole('tooltip', {
+      name: 'You must run the query successfully first',
+    }),
+  ).toBeInTheDocument();
 });

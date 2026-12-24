@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { t } from '@superset-ui/core';
+import { t } from '@apache-superset/core/translation';
 import { getDatabaseDocumentationLinks } from 'src/views/CRUD/hooks';
 import { UploadFile } from '@superset-ui/core/components/Upload';
 import { Typography } from '@superset-ui/core/components/Typography';
@@ -33,16 +33,35 @@ const supersetTextDocs = getDatabaseDocumentationLinks();
 
 export const DOCUMENTATION_LINK = supersetTextDocs
   ? supersetTextDocs.support
-  : 'https://superset.apache.org/docs/configuration/databases#installing-database-drivers';
+  : 'https://superset.apache.org/user-docs/databases/#installing-database-drivers';
 
+// Engine identifiers (SQLAlchemy backend names) whose value differs from the
+// human-readable slug under /user-docs/databases/supported/. Engines whose slug
+// equals the engine name are handled by the generic link below.
 const irregularDocumentationLinks = {
-  postgresql: 'https://superset.apache.org',
-  mssql: 'https://superset.apache.org/docs/databases/sql-server',
-  gsheets: 'https://superset.apache.org/docs/databases/google-sheets',
+  mssql:
+    'https://superset.apache.org/user-docs/databases/supported/microsoft-sql-server',
+  gsheets:
+    'https://superset.apache.org/user-docs/databases/supported/google-sheets',
+  bigquery:
+    'https://superset.apache.org/user-docs/databases/supported/google-bigquery',
+  awsathena:
+    'https://superset.apache.org/user-docs/databases/supported/amazon-athena',
+  redshift:
+    'https://superset.apache.org/user-docs/databases/supported/amazon-redshift',
+  druid:
+    'https://superset.apache.org/user-docs/databases/supported/apache-druid',
+  hive: 'https://superset.apache.org/user-docs/databases/supported/apache-hive',
+  spark:
+    'https://superset.apache.org/user-docs/databases/supported/apache-spark-sql',
+  db2: 'https://superset.apache.org/user-docs/databases/supported/ibm-db2',
+  hana: 'https://superset.apache.org/user-docs/databases/supported/sap-hana',
+  clickhousedb:
+    'https://superset.apache.org/user-docs/databases/supported/clickhouse',
 };
 
 const documentationLink = (engine: string | undefined) => {
-  if (!engine) return null;
+  if (!engine) return undefined;
 
   if (supersetTextDocs) {
     // override doc link for superset_txt yml
@@ -54,7 +73,7 @@ const documentationLink = (engine: string | undefined) => {
       engine as keyof typeof irregularDocumentationLinks
     ]
   ) {
-    return `https://superset.apache.org/docs/databases/${engine}`;
+    return `https://superset.apache.org/user-docs/databases/supported/${engine}`;
   }
   return irregularDocumentationLinks[
     engine as keyof typeof irregularDocumentationLinks
@@ -71,6 +90,7 @@ const ModalHeader = ({
   dbModel,
   editNewDb,
   fileList,
+  pickerTitle,
 }: {
   isLoading: boolean;
   isEditMode: boolean;
@@ -83,6 +103,8 @@ const ModalHeader = ({
   fileList?: UploadFile[];
   passwordFields?: string[];
   needsOverwriteConfirm?: boolean;
+  /** Step 1's heading when the picker lists something other than databases. */
+  pickerTitle?: string;
 }) => {
   const fileCheck = fileList && fileList?.length > 0;
 
@@ -148,18 +170,19 @@ const ModalHeader = ({
           })}
         </p>
         <Typography.Title level={4}>
-          {t('Enter the required %(dbModelName)s credentials', {
+          {t('Enter your %(dbModelName)s database connection details', {
             dbModelName: dbModel.name,
           })}
         </Typography.Title>
         <p className="helper-bottom">
-          {t('Need help? Learn more about')}{' '}
           <a
             href={documentationLink(db?.engine)}
             target="_blank"
             rel="noopener noreferrer"
           >
-            {t('connecting to %(dbModelName)s', { dbModelName: dbModel.name })}.
+            {t('Need help? Read the %(dbModelName)s setup guide', {
+              dbModelName: dbModel.name,
+            })}
           </a>
         </p>
       </StyledFormHeader>
@@ -177,7 +200,7 @@ const ModalHeader = ({
             })}
           </p>
           <Typography.Title level={4}>
-            {t('Select a database to connect')}
+            {pickerTitle ?? t('Select a database to connect')}
           </Typography.Title>
         </div>
       </StyledFormHeader>

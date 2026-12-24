@@ -16,9 +16,17 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { render } from 'spec/helpers/testing-library';
+import { render, screen } from 'spec/helpers/testing-library';
 import { CurrentCalendarFrame } from '../components/CurrentCalendarFrame';
-import { CurrentWeek } from '../types';
+import {
+  CurrentDay,
+  CurrentQuarter,
+  CurrentWeek,
+  MonthToDate,
+  QuarterToDate,
+  WeekToDate,
+  YearToDate,
+} from '../types';
 
 const mockOnChange = jest.fn();
 
@@ -32,4 +40,58 @@ test('returns null if value is not a valid CurrentRangeType', () => {
     <CurrentCalendarFrame onChange={mockOnChange} value="InvalidValue" />,
   );
   expect(container.childNodes.length).toBe(0);
+});
+
+test('selects the radio button matching the current value', () => {
+  render(<CurrentCalendarFrame onChange={mockOnChange} value={CurrentDay} />);
+
+  expect(screen.getByRole('radio', { name: CurrentDay })).toBeChecked();
+});
+
+test('with limits the checked option shows and stays enabled', () => {
+  render(
+    <CurrentCalendarFrame
+      onChange={jest.fn()}
+      value={CurrentQuarter}
+      limits={{
+        startId: 'start',
+        endId: 'end',
+        presets: { [CurrentQuarter]: 'too late', [CurrentWeek]: 'too late' },
+      }}
+    />,
+  );
+
+  const quarter = screen.getByRole('radio', { name: CurrentQuarter });
+  expect(quarter).toBeChecked();
+  expect(quarter).toBeEnabled();
+  expect(screen.getByRole('radio', { name: CurrentWeek })).toBeDisabled();
+});
+
+test('with limits the default is the first allowed option', () => {
+  const onChange = jest.fn();
+  render(
+    <CurrentCalendarFrame
+      onChange={onChange}
+      value="InvalidValue"
+      limits={{
+        startId: 'start',
+        endId: 'end',
+        presets: { [CurrentWeek]: 'too late' },
+      }}
+    />,
+  );
+  expect(onChange).toHaveBeenCalledWith(CurrentDay);
+});
+
+test.each<[string, string]>([
+  [WeekToDate, 'week to date'],
+  [MonthToDate, 'month to date'],
+  [QuarterToDate, 'quarter to date'],
+  [YearToDate, 'year to date'],
+])('keeps the "%s" value and selects its radio button', (value, label) => {
+  const onChange = jest.fn();
+  render(<CurrentCalendarFrame onChange={onChange} value={value} />);
+
+  expect(onChange).not.toHaveBeenCalled();
+  expect(screen.getByRole('radio', { name: label })).toBeChecked();
 });

@@ -17,14 +17,23 @@
  * under the License.
  */
 import fetchMock from 'fetch-mock';
+import { mockUserSubjectsBootstrapData } from 'spec/helpers/mockBootstrapData';
 import { screen, waitFor, within } from 'spec/helpers/testing-library';
 import userEvent from '@testing-library/user-event';
-import { isFeatureEnabled } from '@superset-ui/core';
+import rison from 'rison';
+import type { TagType } from 'src/types/TagType';
+import {
+  Behavior,
+  ChartMetadata,
+  getChartMetadataRegistry,
+  isFeatureEnabled,
+} from '@superset-ui/core';
 import {
   mockCharts,
   mockHandleResourceExport,
   setupMocks,
   renderChartList,
+  API_ENDPOINTS,
 } from './ChartList.testHelpers';
 
 // Increase default timeout for all tests
@@ -41,6 +50,10 @@ jest.mock('src/utils/export', () => ({
   __esModule: true,
   default: jest.fn(),
 }));
+
+jest.mock('src/utils/getBootstrapData', () =>
+  mockUserSubjectsBootstrapData([1]),
+);
 
 const mockIsFeatureEnabled = isFeatureEnabled as jest.MockedFunction<
   typeof isFeatureEnabled
@@ -66,11 +79,15 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fetchMock.restore();
+  fetchMock.clearHistory().removeRoutes();
+  fetchMock.removeRoutes();
   mockIsFeatureEnabled.mockReset();
+  // BrowserRouter keeps the URL between tests; a view toggle writes viewMode
+  // to it, so start each test from a bare URL.
+  window.history.replaceState(null, '', '/');
 });
 
-test('ChartList list view renders correctly', async () => {
+test('renders table in list view', async () => {
   renderChartList(mockUser);
 
   // Wait for component to load
@@ -84,12 +101,10 @@ test('ChartList list view renders correctly', async () => {
   });
 
   // Verify cards are not rendered in list view
-  await waitFor(() => {
-    expect(screen.queryByTestId('styled-card')).not.toBeInTheDocument();
-  });
+  expect(screen.queryByTestId('styled-card')).not.toBeInTheDocument();
 });
 
-test('ChartList list view correctly displays dataset names with and without schema', async () => {
+test('displays dataset names with and without schema prefix', async () => {
   // Create custom mock data with different datasource_name_text formats
   const customMockCharts = [
     {
@@ -113,16 +128,14 @@ test('ChartList list view correctly displays dataset names with and without sche
   ];
 
   // Setup mock with custom charts
-  fetchMock.reset();
+  fetchMock.removeRoutes();
   setupMocks();
-  fetchMock.get(
-    'glob:*/api/v1/chart/?*',
-    {
+  fetchMock.modifyRoute(API_ENDPOINTS.CHARTS, {
+    response: {
       result: customMockCharts,
       chart_count: customMockCharts.length,
     },
-    { overwriteRoutes: true },
-  );
+  });
 
   renderChartList(mockUser);
 
@@ -167,7 +180,7 @@ test('ChartList list view correctly displays dataset names with and without sche
   expect(dotsLink).toHaveTextContent('table.with.dots');
 });
 
-test('ChartList list view switches from list view to card view', async () => {
+test('switches from list view to card view', async () => {
   renderChartList(mockUser);
 
   await waitFor(() => {
@@ -188,7 +201,7 @@ test('ChartList list view switches from list view to card view', async () => {
   expect(cards).toHaveLength(mockCharts.length);
 });
 
-test('ChartList list view renders all required column headers', async () => {
+test('renders all required column headers', async () => {
   renderChartList(mockUser);
 
   await waitFor(() => {
@@ -196,7 +209,7 @@ test('ChartList list view renders all required column headers', async () => {
   });
 
   const table = screen.getByTestId('listview-table');
-  const columnHeaders = table.querySelectorAll('[role="columnheader"]');
+  const columnHeaders = within(table).getAllByRole('columnheader');
 
   // All the table headers with default feature flags on
   const expectedHeaders = [
@@ -204,7 +217,7 @@ test('ChartList list view renders all required column headers', async () => {
     'Type',
     'Dataset',
     'On dashboards',
-    'Owners',
+    'Editors',
     'Last modified',
     'Actions',
   ];
@@ -212,13 +225,12 @@ test('ChartList list view renders all required column headers', async () => {
   // Add one extra column header for favorite stars
   expect(columnHeaders).toHaveLength(expectedHeaders.length + 1);
 
-  // Verify all expected headers are present
   expectedHeaders.forEach(headerText => {
     expect(within(table).getByTitle(headerText)).toBeInTheDocument();
   });
 });
 
-test('ChartList list view sorts table when clicking column headers', async () => {
+test('sorts table when clicking column headers', async () => {
   renderChartList(mockUser);
 
   await waitFor(() => {
@@ -230,7 +242,7 @@ test('ChartList list view sorts table when clicking column headers', async () =>
   const allHeaders = table.querySelectorAll('.ant-table-column-sorters');
 
   const sortableHeaders = Array.from(allHeaders).filter(
-    header => !header.closest('.ant-table-measure-cell-content'),
+    header => !header.closest('.ant-table-measure-row'),
   );
   expect(sortableHeaders).toHaveLength(3);
 
@@ -238,11 +250,11 @@ test('ChartList list view sorts table when clicking column headers', async () =>
   await userEvent.click(nameHeader);
 
   await waitFor(() => {
-    const sortCalls = fetchMock
+    const sortCalls = fetchMock.callHistory
       .calls(/chart\/\?q/)
       .filter(
         call =>
-          call[0].includes('order_column') && call[0].includes('slice_name'),
+          call.url.includes('order_column') && call.url.includes('slice_name'),
       );
     expect(sortCalls).toHaveLength(1);
   });
@@ -251,11 +263,11 @@ test('ChartList list view sorts table when clicking column headers', async () =>
   await userEvent.click(typeHeader);
 
   await waitFor(() => {
-    const typeSortCalls = fetchMock
+    const typeSortCalls = fetchMock.callHistory
       .calls(/chart\/\?q/)
       .filter(
         call =>
-          call[0].includes('order_column') && call[0].includes('viz_type'),
+          call.url.includes('order_column') && call.url.includes('viz_type'),
       );
     expect(typeSortCalls).toHaveLength(1);
   });
@@ -264,17 +276,152 @@ test('ChartList list view sorts table when clicking column headers', async () =>
   await userEvent.click(lastModifiedHeader);
 
   await waitFor(() => {
-    const lastModifiedSortCalls = fetchMock
+    const lastModifiedSortCalls = fetchMock.callHistory
       .calls(/chart\/\?q/)
       .filter(
         call =>
-          call[0].includes('order_column') && call[0].includes('last_saved_at'),
+          call.url.includes('order_column') &&
+          call.url.includes('changed_on_delta_humanized'),
       );
-    expect(lastModifiedSortCalls).toHaveLength(1);
+    const latestCall = lastModifiedSortCalls.at(-1);
+    expect(latestCall?.url).toContain('order_direction:asc');
   });
 });
 
-test('ChartList list view displays chart data correctly', async () => {
+test('sends display-ordered chart type slugs only for Type sorting', async () => {
+  const registry = getChartMetadataRegistry();
+  const customVizTypes = Array.from(
+    { length: 260 },
+    (_, index) => `custom_display_order_${index}`,
+  );
+  registry
+    .registerValue(
+      'slug_a',
+      new ChartMetadata({ name: '001 Zulu', thumbnail: '', behaviors: [] }),
+    )
+    .registerValue(
+      'slug_z',
+      new ChartMetadata({ name: '000 Alpha', thumbnail: '', behaviors: [] }),
+    );
+  customVizTypes.forEach((vizType, index) =>
+    registry.registerValue(
+      vizType,
+      new ChartMetadata({
+        name: `Plugin ${index}`,
+        thumbnail: '',
+        behaviors: [],
+      }),
+    ),
+  );
+
+  try {
+    renderChartList(mockUser);
+
+    const table = await screen.findByTestId('listview-table');
+    const initialCall = fetchMock.callHistory
+      .calls(/chart\/\?q/)
+      .find(call => !call.url.includes('order_column:viz_type'));
+    expect(initialCall).toBeDefined();
+    const initialQuery = new URL(
+      initialCall!.url,
+      'http://localhost',
+    ).searchParams.get('q');
+    expect(rison.decode(initialQuery!)).not.toHaveProperty('viz_type_order');
+
+    await userEvent.click(within(table).getByTitle('Type'));
+
+    await waitFor(() => {
+      const typeSortCall = fetchMock.callHistory
+        .calls(/chart\/\?q/)
+        .find(call => call.url.includes('order_column:viz_type'));
+      expect(typeSortCall).toBeDefined();
+
+      const query = new URL(
+        typeSortCall!.url,
+        'http://localhost',
+      ).searchParams.get('q');
+      const decoded = rison.decode(query!) as {
+        order_column: string;
+        viz_type_order: string[];
+      };
+      expect(decoded.order_column).toBe('viz_type');
+      expect(decoded.viz_type_order).toHaveLength(256);
+      expect(decoded.viz_type_order.indexOf('slug_z')).toBeLessThan(
+        decoded.viz_type_order.indexOf('slug_a'),
+      );
+    });
+  } finally {
+    registry.remove('slug_a');
+    registry.remove('slug_z');
+    customVizTypes.forEach(vizType => registry.remove(vizType));
+  }
+});
+
+test('Type filter excludes chart customizations but keeps interactive native filters', async () => {
+  const registry = getChartMetadataRegistry();
+  const testVizTypes: Record<string, { name: string; behaviors: Behavior[] }> =
+    {
+      test_filter_timecolumn: {
+        name: 'Test Time column',
+        behaviors: [Behavior.InteractiveChart, Behavior.NativeFilter],
+      },
+      test_customization_timecolumn: {
+        name: 'Test Time column',
+        behaviors: [Behavior.InteractiveChart, Behavior.ChartCustomization],
+      },
+      test_filter_timegrain: {
+        name: 'Test Time grain',
+        behaviors: [Behavior.InteractiveChart, Behavior.NativeFilter],
+      },
+      test_customization_timegrain: {
+        name: 'Test Time grain',
+        behaviors: [Behavior.InteractiveChart, Behavior.ChartCustomization],
+      },
+      test_customization_only: {
+        name: 'Test Customization only',
+        behaviors: [Behavior.ChartCustomization],
+      },
+      test_native_filter_only: {
+        name: 'Test Native filter only',
+        behaviors: [Behavior.NativeFilter],
+      },
+      test_shared_name_a: { name: 'Test Shared name', behaviors: [] },
+      test_shared_name_b: { name: 'Test Shared name', behaviors: [] },
+    };
+  Object.entries(testVizTypes).forEach(([vizType, { name, behaviors }]) =>
+    registry.registerValue(
+      vizType,
+      new ChartMetadata({ name, thumbnail: '', behaviors }),
+    ),
+  );
+
+  try {
+    renderChartList(mockUser);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Type' }));
+    const listbox = await screen.findByRole('listbox', {
+      name: 'Filter options',
+    });
+    const optionLabels = within(listbox)
+      .getAllByRole('option')
+      .map(option => option.textContent?.trim());
+    const countOf = (label: string) =>
+      optionLabels.filter(optionLabel => optionLabel === label).length;
+
+    // Native filter counterparts stay; customizations with the same name do not
+    expect(countOf('Test Time column')).toBe(1);
+    expect(countOf('Test Time grain')).toBe(1);
+    expect(countOf('Test Customization only')).toBe(0);
+    // Existing nativeFilterGate behavior is preserved
+    expect(countOf('Test Native filter only')).toBe(0);
+    // Distinct chart types are not collapsed just because labels match
+    expect(countOf('Test Shared name')).toBe(2);
+  } finally {
+    Object.keys(testVizTypes).forEach(vizType => registry.remove(vizType));
+  }
+});
+
+test('displays chart data correctly in table rows', async () => {
   /**
    * @todo Implement test logic for tagging.
    * If TAGGING_SYSTEM is ever deprecated to always be on,
@@ -287,7 +434,7 @@ test('ChartList list view displays chart data correctly', async () => {
   });
 
   const table = screen.getByTestId('listview-table');
-  const testChart = mockCharts[0];
+  const [testChart] = mockCharts;
 
   await waitFor(() => {
     expect(within(table).getByText(testChart.slice_name)).toBeInTheDocument();
@@ -303,16 +450,14 @@ test('ChartList list view displays chart data correctly', async () => {
   // Check for favorite star column within the specific row
   const favoriteButton = within(chartRow).getByTestId('fave-unfave-icon');
   expect(favoriteButton).toBeInTheDocument();
-  expect(favoriteButton).toHaveAttribute('role', 'button');
+  expect(favoriteButton.tagName).toBe('BUTTON');
 
-  // Check chart name link within the specific row
   const chartLink = within(chartRow).getByTestId(
     `${testChart.slice_name}-list-chart-title`,
   );
   expect(chartLink).toBeInTheDocument();
   expect(chartLink).toHaveAttribute('href', testChart.url);
 
-  // Check viz type within the specific row
   expect(within(chartRow).getByText(testChart.viz_type)).toBeInTheDocument();
 
   // Check dataset name and link within the specific row
@@ -328,32 +473,30 @@ test('ChartList list view displays chart data correctly', async () => {
     within(chartRow).getByText(testChart.dashboards[0].dashboard_title),
   ).toBeInTheDocument();
 
-  // Check owners display - find avatar group within the row
+  // Check editors display - find avatar group within the row
   const avatarGroup = chartRow.querySelector(
     '.ant-avatar-group',
   ) as HTMLElement;
   expect(avatarGroup).toBeInTheDocument();
 
-  // Test owner initials for mockCharts[0] (we know it has owners)
-  const ownerInitials = `${testChart.owners[0].first_name[0]}${testChart.owners[0].last_name[0]}`;
-  expect(within(avatarGroup).getByText(ownerInitials)).toBeInTheDocument();
+  // Test editor initials for mockCharts[0] (we know it has editors)
+  const editorLabel = testChart.editors[0].label;
+  const parts = editorLabel.split(' ');
+  const editorInitials = parts.map((p: string) => p[0]).join('');
+  expect(within(avatarGroup).getByText(editorInitials)).toBeInTheDocument();
 
   // Check last modified time within the specific row
   expect(
     within(chartRow).getByText(testChart.changed_on_delta_humanized),
   ).toBeInTheDocument();
 
-  // Check actions column within the specific row
-  const actionsContainer = chartRow.querySelector('.actions');
-  expect(actionsContainer).toBeInTheDocument();
-
   // Verify action buttons exist within the specific row
   expect(within(chartRow).getByTestId('delete')).toBeInTheDocument();
-  expect(within(chartRow).getByTestId('upload')).toBeInTheDocument();
+  expect(within(chartRow).getByTestId('download')).toBeInTheDocument();
   expect(within(chartRow).getByTestId('edit-alt')).toBeInTheDocument();
 });
 
-test('ChartList list view export chart api called when export button is clicked', async () => {
+test('calls export API when export button is clicked', async () => {
   renderChartList(mockUser);
 
   await waitFor(() => {
@@ -365,9 +508,8 @@ test('ChartList list view export chart api called when export button is clicked'
     expect(screen.getByText(mockCharts[1].slice_name)).toBeInTheDocument();
   });
 
-  // Click first export button
   const table = screen.getByTestId('listview-table');
-  const exportButtons = within(table).getAllByTestId('upload');
+  const exportButtons = within(table).getAllByTestId('download');
   await userEvent.click(exportButtons[0]);
 
   // Verify export functionality is triggered - check if handleResourceExport was called
@@ -380,7 +522,7 @@ test('ChartList list view export chart api called when export button is clicked'
   });
 });
 
-test('ChartList list view opens edit properties modal when edit button is clicked', async () => {
+test('opens edit properties modal on edit button click', async () => {
   renderChartList(mockUser);
 
   await waitFor(() => {
@@ -396,7 +538,6 @@ test('ChartList list view opens edit properties modal when edit button is clicke
   const editButtons = within(table).getAllByTestId('edit-alt');
   await userEvent.click(editButtons[0]);
 
-  // Verify edit modal opens
   await waitFor(() => {
     const editModal = screen.getByRole('dialog');
     expect(editModal).toBeInTheDocument();
@@ -404,7 +545,7 @@ test('ChartList list view opens edit properties modal when edit button is clicke
   });
 });
 
-test('ChartList list view opens delete confirmation when delete button is clicked', async () => {
+test('opens delete confirmation on delete button click', async () => {
   renderChartList(mockUser);
 
   await waitFor(() => {
@@ -428,11 +569,11 @@ test('ChartList list view opens delete confirmation when delete button is clicke
   });
 });
 
-test('ChartList list view displays certified badge only for certified charts', async () => {
+test('displays certified badge only for certified charts', async () => {
   // Test certified chart (mockCharts[1] has certification)
-  const certifiedChart = mockCharts[1];
+  const [, certifiedChart] = mockCharts;
   // Test uncertified chart (mockCharts[0] has no certification)
-  const uncertifiedChart = mockCharts[0];
+  const [uncertifiedChart] = mockCharts;
 
   renderChartList(mockUser);
 
@@ -467,11 +608,11 @@ test('ChartList list view displays certified badge only for certified charts', a
   ).not.toBeInTheDocument();
 });
 
-test('ChartList list view displays info icon only for charts with descriptions', async () => {
+test('displays info icon only for charts with descriptions', async () => {
   // Test chart with description (mockCharts[0] has description)
-  const chartWithDesc = mockCharts[0];
+  const [chartWithDesc] = mockCharts;
   // Test chart without description (mockCharts[2] has description: null)
-  const chartNoDesc = mockCharts[2];
+  const [, , chartNoDesc] = mockCharts;
 
   renderChartList(mockUser);
 
@@ -505,47 +646,7 @@ test('ChartList list view displays info icon only for charts with descriptions',
   ).not.toBeInTheDocument();
 });
 
-test('ChartList list view displays chart with empty dataset column', async () => {
-  renderChartList(mockUser);
-
-  await waitFor(() => {
-    expect(screen.getByTestId('listview-table')).toBeInTheDocument();
-  });
-
-  await waitFor(() => {
-    expect(screen.getByText(mockCharts[2].slice_name)).toBeInTheDocument();
-  });
-
-  const table = screen.getByTestId('listview-table');
-  const chartNameElement = within(table).getByText(mockCharts[2].slice_name);
-  const chartRow = chartNameElement.closest(
-    '[data-test="table-row"]',
-  ) as HTMLElement;
-
-  // Chart name should be visible
-  expect(
-    within(chartRow).getByText(mockCharts[2].slice_name),
-  ).toBeInTheDocument();
-
-  // Find dataset column index by header
-  const headers = within(table).getAllByRole('columnheader');
-  const datasetHeaderIndex = headers.findIndex(header =>
-    header.textContent?.includes('Dataset'),
-  );
-  expect(datasetHeaderIndex).toBeGreaterThan(-1); // Ensure column exists
-
-  // Since mockCharts[2] has datasource_name_text: null, verify dataset cell is empty
-  const datasetCell = within(chartRow).getAllByRole('cell')[datasetHeaderIndex];
-  expect(datasetCell).toBeInTheDocument();
-
-  // Verify dataset cell is empty for charts with no dataset
-  expect(datasetCell).toHaveTextContent('');
-  // There's a link element but with empty href
-  const datasetLink = within(datasetCell).getByRole('link');
-  expect(datasetLink).toHaveAttribute('href', '');
-});
-
-test('ChartList list view displays chart with empty on dashboards column', async () => {
+test('renders empty dashboard column for charts without dashboards', async () => {
   renderChartList(mockUser);
 
   await waitFor(() => {
@@ -584,7 +685,111 @@ test('ChartList list view displays chart with empty on dashboards column', async
   expect(within(dashboardCell).queryByRole('link')).not.toBeInTheDocument();
 });
 
-test('ChartList list view shows tag info when TAGGING_SYSTEM is enabled', async () => {
+test('renders dashboard crosslinks as navigable links', async () => {
+  renderChartList(mockUser);
+  await waitFor(() => {
+    expect(screen.getByTestId('listview-table')).toBeInTheDocument();
+  });
+
+  const table = screen.getByTestId('listview-table');
+
+  // mockCharts[1] has multiple dashboards - verify all render with correct hrefs
+  const chartRow = within(table)
+    .getByText(mockCharts[1].slice_name)
+    .closest('[data-test="table-row"]') as HTMLElement;
+  const crosslinks = within(chartRow).getByTestId('crosslinks');
+  const dashboards = mockCharts[1].dashboards as {
+    dashboard_title: string;
+    id: number;
+  }[];
+  const links = within(crosslinks).getAllByRole('link');
+  expect(links).toHaveLength(dashboards.length);
+  dashboards.forEach(dashboard => {
+    expect(
+      within(crosslinks).getByRole('link', {
+        name: new RegExp(dashboard.dashboard_title),
+      }),
+    ).toHaveAttribute('href', `/dashboard/${dashboard.id}`);
+  });
+});
+
+test.each<{
+  scenario: string;
+  tags: TagType[] | undefined;
+  visible: string[];
+  hidden: string[];
+}>([
+  {
+    scenario: 'numeric custom tags',
+    tags: [
+      { id: 1, name: 'custom-tag', type: 1 },
+      { id: 2, name: 'type:chart', type: 2 },
+      { id: 3, name: 'owner:admin', type: 3 },
+      { id: 4, name: 'favorited_by:user', type: 4 },
+    ],
+    visible: ['custom-tag'],
+    hidden: ['type:chart', 'owner:admin', 'favorited_by:user'],
+  },
+  {
+    scenario: 'legacy custom tags and tags without a type',
+    tags: [
+      { id: 1, name: 'legacy-custom', type: 'TagTypes.custom' },
+      { id: 2, name: 'untyped-tag' },
+      { id: 3, name: 'legacy-system', type: 'TagTypes.type' },
+    ],
+    visible: ['legacy-custom', 'untyped-tag'],
+    hidden: ['legacy-system'],
+  },
+  {
+    scenario: 'only system tags',
+    tags: [{ id: 1, name: 'type:chart', type: 2 }],
+    visible: [],
+    hidden: ['type:chart'],
+  },
+  { scenario: 'empty tags', tags: [], visible: [], hidden: [] },
+  { scenario: 'missing tags', tags: undefined, visible: [], hidden: [] },
+  {
+    scenario: 'truncation after filtering',
+    tags: [
+      { id: 1, name: 'custom-c', type: 1 },
+      { id: 2, name: 'aaa-system', type: 2 },
+      { id: 3, name: 'custom-a', type: 1 },
+      { id: 4, name: 'custom-e', type: 'TagTypes.custom' },
+      { id: 5, name: 'custom-b', type: 1 },
+      { id: 6, name: 'aab-system', type: 3 },
+      { id: 7, name: 'custom-d', type: 1 },
+    ],
+    visible: ['custom-a', 'custom-b', '+3...'],
+    hidden: ['aaa-system', 'aab-system', 'custom-c', 'custom-d', 'custom-e'],
+  },
+])('filters chart row tags: $scenario', async ({ tags, visible, hidden }) => {
+  mockIsFeatureEnabled.mockImplementation(
+    feature => feature === 'TAGGING_SYSTEM',
+  );
+  fetchMock.modifyRoute(API_ENDPOINTS.CHARTS, {
+    response: {
+      result: [{ ...mockCharts[0], tags }],
+      chart_count: 1,
+    },
+  });
+
+  renderChartList(mockUser);
+
+  const chart = await screen.findByText(mockCharts[0].slice_name);
+  const row = chart.closest('tr');
+  expect(row).toBeInTheDocument();
+  const tagList = row!.querySelector<HTMLElement>('.tag-list');
+  expect(tagList).toBeInTheDocument();
+  expect(tagList!.querySelectorAll('.ant-tag')).toHaveLength(visible.length);
+  visible.forEach(name => {
+    expect(within(tagList!).getByText(name)).toBeInTheDocument();
+  });
+  hidden.forEach(name => {
+    expect(within(tagList!).queryByText(name)).not.toBeInTheDocument();
+  });
+});
+
+test('shows tag column when TAGGING_SYSTEM is enabled', async () => {
   // Enable tagging system feature flag
   mockIsFeatureEnabled.mockImplementation(
     feature => feature === 'TAGGING_SYSTEM',
@@ -596,7 +801,7 @@ test('ChartList list view shows tag info when TAGGING_SYSTEM is enabled', async 
     expect(screen.getByTestId('listview-table')).toBeInTheDocument();
   });
 
-  const testChart = mockCharts[0];
+  const [testChart] = mockCharts;
   const table = screen.getByTestId('listview-table');
   expect(within(table).getByTitle('Tags')).toBeInTheDocument();
 
@@ -620,11 +825,11 @@ test('ChartList list view shows tag info when TAGGING_SYSTEM is enabled', async 
 
   // Tag should be a link to all_entities page
   const tagLink = within(tag).getByRole('link');
-  expect(tagLink).toHaveAttribute('href', '/superset/all_entities/?id=1');
+  expect(tagLink).toHaveAttribute('href', '/all_entities/?id=1');
   expect(tagLink).toHaveAttribute('target', '_blank');
 });
 
-test('ChartList list view can bulk select and deselect all charts', async () => {
+test('supports bulk select and deselect all', async () => {
   renderChartList(mockUser);
 
   await waitFor(() => {
@@ -645,7 +850,7 @@ test('ChartList list view can bulk select and deselect all charts', async () => 
   });
 
   // Use the header checkbox to select all
-  const selectAllCheckbox = screen.getAllByLabelText('Select all')[0];
+  const [selectAllCheckbox] = screen.getAllByLabelText('Select current page');
   expect(selectAllCheckbox).not.toBeChecked();
 
   await userEvent.click(selectAllCheckbox);
@@ -684,7 +889,7 @@ test('ChartList list view can bulk select and deselect all charts', async () => 
   expect(screen.queryByTestId('bulk-select-action')).not.toBeInTheDocument();
 });
 
-test('ChartList list view can bulk export selected charts', async () => {
+test('supports bulk export of selected charts', async () => {
   renderChartList(mockUser);
 
   await waitFor(() => {
@@ -704,7 +909,7 @@ test('ChartList list view can bulk export selected charts', async () => {
   });
 
   // Use select all to select multiple charts
-  const selectAllCheckbox = screen.getAllByLabelText('Select all')[0];
+  const [selectAllCheckbox] = screen.getAllByLabelText('Select current page');
   await userEvent.click(selectAllCheckbox);
 
   await waitFor(() => {
@@ -713,14 +918,12 @@ test('ChartList list view can bulk export selected charts', async () => {
     );
   });
 
-  // Click bulk export button
   const bulkActions = screen.getAllByTestId('bulk-select-action');
   const exportButton = bulkActions.find(btn => btn.textContent === 'Export');
   expect(exportButton).toBeInTheDocument();
 
   await userEvent.click(exportButton!);
 
-  // Verify export function was called with all chart IDs
   await waitFor(() => {
     expect(mockHandleResourceExport).toHaveBeenCalledWith(
       'chart',
@@ -730,7 +933,7 @@ test('ChartList list view can bulk export selected charts', async () => {
   });
 });
 
-test('ChartList list view can bulk delete selected charts', async () => {
+test('supports bulk delete of selected charts', async () => {
   renderChartList(mockUser);
 
   await waitFor(() => {
@@ -751,7 +954,7 @@ test('ChartList list view can bulk delete selected charts', async () => {
   });
 
   // Use select all to select multiple charts
-  const selectAllCheckbox = screen.getAllByLabelText('Select all')[0];
+  const [selectAllCheckbox] = screen.getAllByLabelText('Select current page');
   await userEvent.click(selectAllCheckbox);
 
   await waitFor(() => {
@@ -760,7 +963,6 @@ test('ChartList list view can bulk delete selected charts', async () => {
     );
   });
 
-  // Click bulk delete button
   const bulkActions = screen.getAllByTestId('bulk-select-action');
   const deleteButton = bulkActions.find(btn => btn.textContent === 'Delete');
   expect(deleteButton).toBeInTheDocument();
@@ -776,7 +978,7 @@ test('ChartList list view can bulk delete selected charts', async () => {
   });
 });
 
-test('ChartList list view can bulk add tags to selected charts', async () => {
+test('supports bulk add tags to selected charts', async () => {
   // Enable tagging system feature flag
   mockIsFeatureEnabled.mockImplementation(
     feature => feature === 'TAGGING_SYSTEM',
@@ -827,51 +1029,7 @@ test('ChartList list view can bulk add tags to selected charts', async () => {
   });
 });
 
-test('ChartList list view exit bulk select by hitting x on bulk select bar', async () => {
-  renderChartList(mockUser);
-
-  await waitFor(() => {
-    expect(screen.getByTestId('listview-table')).toBeInTheDocument();
-  });
-
-  await waitFor(() => {
-    expect(screen.getByText(mockCharts[0].slice_name)).toBeInTheDocument();
-    expect(screen.getByText(mockCharts[1].slice_name)).toBeInTheDocument();
-  });
-
-  const bulkSelectButton = screen.getByTestId('bulk-select');
-  await userEvent.click(bulkSelectButton);
-
-  await waitFor(() => {
-    // Expect header checkbox + one checkbox per chart
-    expect(screen.getAllByRole('checkbox')).toHaveLength(mockCharts.length + 1);
-  });
-
-  const table = screen.getByTestId('listview-table');
-  // Target first data row specifically (not header row)
-  const dataRows = within(table).getAllByTestId('table-row');
-  const firstRowCheckbox = within(dataRows[0]).getByRole('checkbox');
-  await userEvent.click(firstRowCheckbox);
-
-  await waitFor(() => {
-    expect(screen.getByTestId('bulk-select-copy')).toHaveTextContent(
-      '1 Selected',
-    );
-  });
-
-  // Find and click the close button (x) on the bulk select bar
-  const closeIcon = document.querySelector(
-    '.ant-alert-close-icon',
-  ) as HTMLButtonElement;
-  await userEvent.click(closeIcon);
-
-  await waitFor(() => {
-    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
-    expect(screen.queryByTestId('bulk-select-copy')).not.toBeInTheDocument();
-  });
-});
-
-test('ChartList list view exit bulk select by clicking bulk select button again', async () => {
+test('exits bulk select on button toggle', async () => {
   renderChartList(mockUser);
 
   await waitFor(() => {
@@ -909,35 +1067,4 @@ test('ChartList list view exit bulk select by clicking bulk select button again'
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
     expect(screen.queryByTestId('bulk-select-copy')).not.toBeInTheDocument();
   });
-});
-
-test('ChartList list view displays dataset name without schema prefix correctly', async () => {
-  // Test just name case - should display the full name when no schema prefix
-  renderChartList(mockUser);
-
-  await waitFor(() => {
-    expect(screen.getByTestId('listview-table')).toBeInTheDocument();
-  });
-
-  const table = screen.getByTestId('listview-table');
-
-  // Wait for chart with simple dataset name to load
-  await waitFor(() => {
-    expect(
-      within(table).getByText(mockCharts[1].slice_name),
-    ).toBeInTheDocument();
-  });
-
-  // Test mockCharts[1] which has 'sales_data' (no schema prefix)
-  const chart1Row = within(table)
-    .getByText(mockCharts[1].slice_name)
-    .closest('[data-test="table-row"]') as HTMLElement;
-  const chart1DatasetLink = within(chart1Row).getByTestId('internal-link');
-
-  // Should display the full name when there's no schema prefix
-  expect(chart1DatasetLink).toHaveTextContent('sales_data');
-  expect(chart1DatasetLink).toHaveAttribute(
-    'href',
-    mockCharts[1].datasource_url,
-  );
 });

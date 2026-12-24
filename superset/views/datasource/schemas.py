@@ -65,12 +65,13 @@ class ExternalMetadataSchema(Schema):
             catalog_name=data.get("catalog_name"),
             schema_name=data.get("schema_name", ""),
             table_name=data["table_name"],
-            normalize_columns=data["normalize_columns"],
-            always_filter_main_dttm=data["always_filter_main_dttm"],
+            normalize_columns=data.get("normalize_columns"),
+            always_filter_main_dttm=data.get("always_filter_main_dttm"),
         )
 
 
 class SamplesPayloadSchema(Schema):
+    viz_type = fields.String(required=False)
     filters = fields.List(fields.Nested(ChartDataFilterSchema), required=False)
     granularity = fields.String(
         allow_none=True,
@@ -81,6 +82,15 @@ class SamplesPayloadSchema(Schema):
     extras = fields.Nested(
         ChartDataExtrasSchema,
         metadata={"description": "Extra parameters to add to the query."},
+        allow_none=True,
+    )
+    url_params = fields.Dict(
+        metadata={
+            "description": "URL parameters of the dashboard or Explore view the "
+            "samples are requested from, read by the `url_param()` Jinja macro."
+        },
+        keys=fields.String(),
+        values=fields.String(),
         allow_none=True,
     )
 
@@ -100,7 +110,7 @@ class SamplesRequestSchema(Schema):
     force = fields.Boolean(load_default=False)
     page = fields.Integer(load_default=1)
     per_page = fields.Integer(
-        validate=validate.Range(min=1, max=1000),
+        validate=validate.Range(min=1, max=10000),
         load_default=None,
     )
     dashboard_id = fields.Integer(required=False, allow_none=True, load_default=None)

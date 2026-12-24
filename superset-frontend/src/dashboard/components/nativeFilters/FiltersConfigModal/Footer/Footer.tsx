@@ -18,7 +18,7 @@
  */
 import { FC } from 'react';
 import { Button, type OnClickHandler } from '@superset-ui/core/components';
-import { t } from '@superset-ui/core';
+import { t } from '@apache-superset/core/translation';
 import { CancelConfirmationAlert } from './CancelConfirmationAlert';
 
 type FooterProps = {
@@ -28,10 +28,12 @@ type FooterProps = {
   onDismiss: OnClickHandler;
   saveAlertVisible: boolean;
   canSave?: boolean;
+  isSaving?: boolean;
 };
 
 const Footer: FC<FooterProps> = ({
   canSave = true,
+  isSaving = false,
   onCancel,
   handleSave,
   onDismiss,
@@ -62,7 +64,8 @@ const Footer: FC<FooterProps> = ({
         {t('Cancel')}
       </Button>
       <Button
-        disabled={!canSave}
+        disabled={!canSave || isSaving}
+        loading={isSaving}
         key="submit"
         buttonStyle="primary"
         onClick={handleSave}

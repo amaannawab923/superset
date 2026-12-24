@@ -162,8 +162,9 @@ def test_get_schema_from_engine_params() -> None:
 @pytest.mark.parametrize(
     "column_name,expected_result",
     [
-        ("time", "time_07cc69"),
-        ("count", "count_e2942a"),
+        # SHA-256 hash suffix (first 6 chars) with default HASH_ALGORITHM
+        ("time", "time_336074"),
+        ("count", "count_6c3549"),
     ],
 )
 def test_connect_make_label_compatible(column_name: str, expected_result: str) -> None:
@@ -173,3 +174,11 @@ def test_connect_make_label_compatible(column_name: str, expected_result: str) -
 
     label = spec.make_label_compatible(column_name)
     assert label == expected_result
+
+
+def test_epoch_to_dttm() -> None:
+    from superset.db_engine_specs.drill import DrillEngineSpec as spec  # noqa: N813
+
+    # TO_DATE(<epoch ms>) returns a DATE and loses the time of day
+    assert spec.epoch_to_dttm().format(col="ts") == "TO_TIMESTAMP(ts)"
+    assert spec.epoch_ms_to_dttm().format(col="ts") == "TO_TIMESTAMP(((ts)/1000))"

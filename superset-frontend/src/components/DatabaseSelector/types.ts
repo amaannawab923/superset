@@ -24,6 +24,9 @@ export type DatabaseValue = {
   id: number;
   database_name: string;
   backend?: string;
+  supports_schemas?: boolean;
+  supports_partition_filter_mapping?: boolean;
+  partition_value_transform_default?: string | null;
 };
 
 export type DatabaseObject = {
@@ -31,6 +34,9 @@ export type DatabaseObject = {
   database_name: string;
   backend?: string;
   allow_multi_catalog?: boolean;
+  supports_schemas?: boolean;
+  supports_partition_filter_mapping?: boolean;
+  partition_value_transform_default?: string | null;
 };
 
 export interface DatabaseSelectorProps {
@@ -48,4 +54,9 @@ export interface DatabaseSelectorProps {
   schema?: string;
   readOnly?: boolean;
   sqlLabMode?: boolean;
+  filterBySqlLab?: boolean;
+  showSchema?: boolean;
+  compactMode?: boolean;
+  onOpenModal?: () => void;
+  onLoadingChange?: (loading: boolean) => void;
 }

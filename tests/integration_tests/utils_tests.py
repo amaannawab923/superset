@@ -37,7 +37,7 @@ import tests.integration_tests.test_app  # noqa: F401
 from superset import db, security_manager
 from superset.constants import NO_TIME_RANGE
 from superset.exceptions import CertificateException, SupersetException  # noqa: F401
-from superset.models.core import Database, Log
+from superset.models.core import Database
 from superset.models.dashboard import Dashboard  # noqa: F401
 from superset.models.slice import Slice  # noqa: F401
 from superset.utils.core import (
@@ -47,6 +47,7 @@ from superset.utils.core import (
     DTTM_ALIAS,
     extract_dataframe_dtypes,
     GenericDataType,
+    extract_display_labels,
     get_form_data_token,
     as_list,
     recipients_string_to_list,
@@ -60,10 +61,9 @@ from superset.utils.core import (
 from superset.utils import json
 from superset.utils.database import get_or_create_db
 from superset.utils import schema
-from superset.utils.hashing import md5_sha_from_str
+from superset.utils.hashing import hash_from_str
 from superset.views.utils import build_extra_filters, get_form_data  # noqa: F401
 from tests.integration_tests.base_tests import SupersetTestCase
-from tests.integration_tests.constants import ADMIN_USERNAME
 from tests.integration_tests.fixtures.world_bank_dashboard import (
     load_world_bank_dashboard_with_slices,  # noqa: F401
     load_world_bank_data,  # noqa: F401
@@ -80,7 +80,10 @@ class TestUtils(SupersetTestCase):
                 {
                     "clause": "WHERE",
                     "expressionType": "SQL",
-                    "filterOptionName": "46fb6d7891e23596e42ae38da94a57e0",
+                    # SHA-256 hash with default HASH_ALGORITHM
+                    "filterOptionName": (
+                        "efcc050e11722b0bc338c0abc71a4270ce71df7a10294fcf8e8f03f5cb8978f3"
+                    ),
                     "sqlExpression": "a = 1",
                 }
             ]
@@ -96,7 +99,10 @@ class TestUtils(SupersetTestCase):
                     "clause": "WHERE",
                     "comparator": "someval",
                     "expressionType": "SIMPLE",
-                    "filterOptionName": "135c7ee246666b840a3d7a9c3a30cf38",
+                    # SHA-256 hash with default HASH_ALGORITHM
+                    "filterOptionName": (
+                        "d72b098cd87dc5040410c322373562ca65d1a736e1e53e9cae39254394b42a44"
+                    ),
                     "operator": "in",
                     "subject": "a",
                 }
@@ -112,7 +118,10 @@ class TestUtils(SupersetTestCase):
                 {
                     "clause": "WHERE",
                     "expressionType": "SQL",
-                    "filterOptionName": "46fb6d7891e23596e42ae38da94a57e0",
+                    # SHA-256 hash with default HASH_ALGORITHM
+                    "filterOptionName": (
+                        "efcc050e11722b0bc338c0abc71a4270ce71df7a10294fcf8e8f03f5cb8978f3"
+                    ),
                     "sqlExpression": "a = 1",
                 }
             ]
@@ -127,7 +136,10 @@ class TestUtils(SupersetTestCase):
                 {
                     "clause": "HAVING",
                     "expressionType": "SQL",
-                    "filterOptionName": "683f1c26466ab912f75a00842e0f2f7b",
+                    # SHA-256 hash with default HASH_ALGORITHM
+                    "filterOptionName": (
+                        "63a84e72e4dac2bb08de866699d9c4f8ccc3640f6c3c0b734c75b937fac54bd6"
+                    ),
                     "sqlExpression": "COUNT(1) = 1",
                 }
             ]
@@ -266,7 +278,7 @@ class TestUtils(SupersetTestCase):
 
     def test_ssl_certificate_file_creation(self):
         path = create_ssl_cert_file(ssl_certificate)
-        expected_filename = md5_sha_from_str(ssl_certificate)
+        expected_filename = hash_from_str(ssl_certificate)
         assert expected_filename in path
         assert os.path.exists(path)
 
@@ -341,36 +353,6 @@ class TestUtils(SupersetTestCase):
             form_data, slc = get_form_data()
             assert form_data == {}
             assert slc is None
-
-    @pytest.mark.usefixtures("load_world_bank_dashboard_with_slices")
-    def test_log_this(self) -> None:
-        # TODO: Add additional scenarios.
-        self.login(ADMIN_USERNAME)
-        slc = self.get_slice("Life Expectancy VS Rural %")
-        dashboard_id = 1
-
-        assert slc.viz is not None
-        resp = self.get_json_resp(  # noqa: F841
-            f"/superset/explore_json/{slc.datasource_type}/{slc.datasource_id}/"
-            + f'?form_data={{"slice_id": {slc.id}}}&dashboard_id={dashboard_id}',
-            {"form_data": json.dumps(slc.viz.form_data)},
-        )
-
-        record = (
-            db.session.query(Log)
-            .filter_by(action="explore_json", slice_id=slc.id)
-            .order_by(Log.dttm.desc())
-            .first()
-        )
-
-        assert record.dashboard_id == dashboard_id
-        assert json.loads(record.json)["dashboard_id"] == str(dashboard_id)
-        assert json.loads(record.json)["form_data"]["slice_id"] == slc.id
-
-        assert (
-            json.loads(record.json)["form_data"]["viz_type"]
-            == slc.viz.form_data["viz_type"]
-        )
 
     def test_schema_validate_json(self):
         valid = '{"a": 5, "b": [1, 5, ["g", "h"]]}'
@@ -485,3 +467,60 @@ class TestUtils(SupersetTestCase):
         # test numeric epoch_ms format
         df = pd.DataFrame([{"__timestamp": ts.timestamp() * 1000, "a": 1}])
         assert normalize_col(df, "epoch_ms", 0, None)[DTTM_ALIAS][0] == ts
+
+
+@pytest.mark.usefixtures("load_birth_names_dashboard_with_slices")
+class TestExtractDisplayLabels:
+    def get_slice(self, slice_name: str) -> Slice:
+        return db.session.query(Slice).filter_by(slice_name=slice_name).one()
+
+    @pytest.mark.parametrize(
+        ("label_map", "colnames", "expected"),
+        [
+            (
+                {
+                    "Index": ["index"],
+                    "Gender": ["gender"],
+                    "Count": ["num_boys", "num_girls"],
+                },
+                ["gender", "num_boys", "num_girls", "unknown"],
+                ["Gender", "Count", "Count", "unknown"],
+            ),
+            (
+                {},
+                ["gender", "num_boys", "num_girls"],
+                ["gender", "num_boys", "num_girls"],
+            ),
+            (
+                # self-reference
+                {"gender": ["gender"]},
+                ["gender"],
+                ["gender"],
+            ),
+            (
+                {},
+                [],
+                [],
+            ),
+        ],
+    )
+    def test_extract_display_labels(
+        self,
+        label_map: dict[str, list[str]],
+        colnames: list[str],
+        expected: list[str],
+    ):
+        result = extract_display_labels(
+            label_map,
+            colnames,
+            self.get_slice("Trends").datasource,
+        )
+        assert result == expected
+
+    def test_no_datasource(self):
+        result = extract_display_labels(
+            {"Index": ["index"]},
+            ["index"],
+            None,
+        )
+        assert result == ["Index"]

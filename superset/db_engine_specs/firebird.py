@@ -20,7 +20,7 @@ from typing import Any, Optional
 from sqlalchemy import types
 
 from superset.constants import TimeGrain
-from superset.db_engine_specs.base import BaseEngineSpec
+from superset.db_engine_specs.base import BaseEngineSpec, DatabaseCategory
 from superset.sql.parse import LimitMethod
 
 
@@ -29,6 +29,29 @@ class FirebirdEngineSpec(BaseEngineSpec):
 
     engine = "firebird"
     engine_name = "Firebird"
+
+    # Firebird has no schemas, and the SQLAlchemy dialect doesn't list any
+    supports_schemas = False
+
+    metadata = {
+        "description": "Firebird is an open-source relational database.",
+        "logo": "firebird.png",
+        "homepage_url": "https://firebirdsql.org/",
+        "categories": [
+            DatabaseCategory.TRADITIONAL_RDBMS,
+            DatabaseCategory.OPEN_SOURCE,
+        ],
+        "pypi_packages": ["sqlalchemy-firebird"],
+        "version_requirements": "sqlalchemy-firebird>=0.7.0,<0.8",
+        "connection_string": "firebird+fdb://{username}:{password}@{host}:{port}//{path_to_db_file}",
+        "default_port": 3050,
+        "connection_examples": [
+            {
+                "description": "Local database",
+                "connection_string": "firebird+fdb://SYSDBA:masterkey@192.168.86.38:3050//Library/Frameworks/Firebird.framework/Versions/A/Resources/examples/empbuild/employee.fdb",
+            },
+        ],
+    }
 
     # Firebird uses FIRST to limit: `SELECT FIRST 10 * FROM table`
     limit_method = LimitMethod.FETCH_MANY
@@ -65,12 +88,20 @@ class FirebirdEngineSpec(BaseEngineSpec):
             "|| EXTRACT(MONTH FROM {col}) "
             "|| '-01' AS DATE)"
         ),
+        TimeGrain.QUARTER: (
+            "CAST(EXTRACT(YEAR FROM {col}) "
+            "|| '-' "
+            "|| (EXTRACT(MONTH FROM {col}) - MOD(EXTRACT(MONTH FROM {col}) - 1, 3)) "
+            "|| '-01' AS DATE)"
+        ),
         TimeGrain.YEAR: "CAST(EXTRACT(YEAR FROM {col}) || '-01-01' AS DATE)",
     }
 
     @classmethod
     def epoch_to_dttm(cls) -> str:
-        return "DATEADD(second, {col}, CAST('00:00:00' AS TIMESTAMP))"
+        # A string cast to TIMESTAMP needs a date part; a time-only string such
+        # as '00:00:00' raises a conversion error.
+        return "DATEADD(second, {col}, CAST('1970-01-01 00:00:00' AS TIMESTAMP))"
 
     @classmethod
     def convert_dttm(

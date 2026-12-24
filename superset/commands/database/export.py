@@ -23,10 +23,14 @@ from collections.abc import Iterator
 import yaml
 
 from superset.commands.database.exceptions import DatabaseNotFoundError
+from superset.commands.dataset.export import add_rls_filter_names
 from superset.daos.database import DatabaseDAO
 from superset.commands.export.models import ExportModelsCommand
 from superset.models.core import Database
-from superset.utils.dict_import_export import EXPORT_VERSION
+from superset.utils.dict_import_export import (
+    drop_unset_database_fields,
+    EXPORT_VERSION,
+)
 from superset.utils.file import get_filename
 from superset.utils.ssh_tunnel import mask_password_info
 from superset.utils import json
@@ -57,7 +61,7 @@ class ExportDatabasesCommand(ExportModelsCommand):
 
     @staticmethod
     def _file_name(model: Database) -> str:
-        db_file_name = get_filename(model.database_name, model.id, skip_id=True)
+        db_file_name = get_filename(model.database_name, model.id)
         return f"databases/{db_file_name}.yaml"
 
     @staticmethod
@@ -75,6 +79,8 @@ class ExportDatabasesCommand(ExportModelsCommand):
         # this preserves key order, which is important
         payload = {replacements.get(key, key): value for key, value in payload.items()}
 
+        drop_unset_database_fields(payload)
+
         # TODO (betodealmeida): move this logic to export_to_dict once this
         # becomes the default export endpoint
         if payload.get("extra"):
@@ -88,7 +94,7 @@ class ExportDatabasesCommand(ExportModelsCommand):
                     "schemas_allowed_for_file_upload"
                 )
 
-        if ssh_tunnel := DatabaseDAO.get_ssh_tunnel(model.id):
+        if ssh_tunnel := model.ssh_tunnel:
             ssh_tunnel_payload = ssh_tunnel.export_to_dict(
                 recursive=False,
                 include_parent_ref=False,
@@ -97,26 +103,37 @@ class ExportDatabasesCommand(ExportModelsCommand):
             )
             payload["ssh_tunnel"] = mask_password_info(ssh_tunnel_payload)
 
+        # If DB has sensitive fields in Secure Extra, export them masked.
+        # If not, export them as-is.
+        if encrypted_extra := model.encrypted_extra:
+            masked_encrypted_extra = model.masked_encrypted_extra
+            if encrypted_extra != masked_encrypted_extra:
+                payload["masked_encrypted_extra"] = masked_encrypted_extra
+            else:
+                payload["encrypted_extra"] = encrypted_extra
+
         payload["version"] = EXPORT_VERSION
 
-        file_content = yaml.safe_dump(payload, sort_keys=False)
+        file_content = yaml.safe_dump(payload, sort_keys=False, allow_unicode=True)
         return file_content
 
     @staticmethod
     def _export(
-        model: Database, export_related: bool = True
+        model: Database, export_related: bool = True, seen: set[str] | None = None
     ) -> Iterator[tuple[str, Callable[[], str]]]:
+        # Initialize seen set if not provided
+        if seen is None:
+            seen = set()
+
         yield (
             ExportDatabasesCommand._file_name(model),
             lambda: ExportDatabasesCommand._file_content(model),
         )
 
         if export_related:
-            db_file_name = get_filename(model.database_name, model.id, skip_id=True)
+            db_file_name = get_filename(model.database_name, model.id)
             for dataset in model.tables:
-                ds_file_name = get_filename(
-                    dataset.table_name, dataset.id, skip_id=True
-                )
+                ds_file_name = get_filename(dataset.table_name, dataset.id)
                 file_path = f"datasets/{db_file_name}/{ds_file_name}.yaml"
 
                 payload = dataset.export_to_dict(
@@ -127,10 +144,14 @@ class ExportDatabasesCommand(ExportModelsCommand):
                 )
                 payload["version"] = EXPORT_VERSION
                 payload["database_uuid"] = str(model.uuid)
+                add_rls_filter_names(payload, dataset)
 
                 yield (
                     file_path,
                     functools.partial(  # type: ignore
-                        yaml.safe_dump, payload, sort_keys=False
+                        yaml.safe_dump,
+                        payload,
+                        sort_keys=False,
+                        allow_unicode=True,
                     ),
                 )

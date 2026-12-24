@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { t } from '@superset-ui/core';
+import { t } from '@apache-superset/core/translation';
 import type { ErrorMessageComponentProps } from './types';
 import { ErrorAlert } from './ErrorAlert';
 
@@ -34,6 +34,7 @@ interface SupersetParseErrorExtra {
 export function InvalidSQLErrorMessage({
   error,
   subtitle,
+  closable,
 }: ErrorMessageComponentProps<SupersetParseErrorExtra>) {
   const { extra, level, message } = error;
 
@@ -42,7 +43,7 @@ export function InvalidSQLErrorMessage({
   let errorLine;
   if (line !== null && Number.isInteger(line)) errorLine = lines[line - 1];
   else if (lines?.length > 0) {
-    errorLine = lines[0];
+    [errorLine] = lines;
   }
   const body = errorLine ? (
     <>
@@ -58,6 +59,7 @@ export function InvalidSQLErrorMessage({
       message={subtitle}
       type={level}
       description={body}
+      closable={closable}
     />
   );
 }

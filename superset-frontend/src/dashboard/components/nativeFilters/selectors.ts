@@ -28,6 +28,10 @@ import {
   NO_TIME_RANGE,
   QueryFormColumn,
 } from '@superset-ui/core';
+import {
+  getIgnoredDashboardFilterIds,
+  ChartDatasources,
+} from 'src/dashboard/util/charts/getIgnoredDashboardFilterIds';
 import { TIME_FILTER_MAP } from 'src/explore/constants';
 import { getChartIdsInFilterScope } from 'src/dashboard/util/activeDashboardFilters';
 import { ChartConfiguration, LayoutItem } from 'src/dashboard/types';
@@ -65,7 +69,11 @@ export const extractLabel = (filter?: FilterState): string | null => {
     return filter.label;
   }
   if (filter?.value) {
-    return ensureIsArray(filter?.value).join(', ');
+    const arr = ensureIsArray(filter.value);
+    // To avoid returning an array with a simple comma ", " or similar
+    const nonEmpty = arr.filter(v => v != null && v !== '');
+    if (nonEmpty.length === 0) return null;
+    return nonEmpty.join(', ');
   }
   return null;
 };
@@ -137,16 +145,67 @@ const selectIndicatorsForChartFromFilter = (
     }));
 };
 
-const getAppliedColumns = (chart: any): Set<string> =>
+const getQueryFilterMetadata = (
+  chart: any,
+  metadataKey: 'applied_filters' | 'rejected_filters',
+) =>
+  ensureIsArray(chart?.queriesResponse).flatMap(
+    queryResponse =>
+      (metadataKey === 'applied_filters'
+        ? queryResponse?.applied_filters
+        : queryResponse?.rejected_filters) || [],
+  );
+
+export const getAppliedColumns = (chart: unknown): Set<string> =>
   new Set(
-    (chart?.queriesResponse?.[0]?.applied_filters || []).map(
+    getQueryFilterMetadata(chart, 'applied_filters').map(
       (filter: any) => filter.column,
     ),
   );
 
-const getRejectedColumns = (chart: any): Set<string> =>
+/**
+ * Get applied columns with fallback to derive from native filters when query response
+ * is missing applied_filters (e.g., from old cache entries).
+ * This ensures filter indicators show correctly even when backend cache doesn't have
+ * applied_filter_columns populated.
+ */
+export const getAppliedColumnsWithFallback = (
+  chart: any,
+  nativeFilters?: Filters,
+  dataMask?: DataMaskStateWithId,
+  chartId?: number,
+): Set<string> => {
+  // First try to get from query response (preferred source of truth)
+  const queryAppliedFilters = getQueryFilterMetadata(chart, 'applied_filters');
+  if (queryAppliedFilters.length > 0) {
+    return new Set(queryAppliedFilters.map((filter: any) => filter.column));
+  }
+
+  // Fallback: derive from native filters and dataMask when query response is empty
+  // This handles cases where cache entries are missing applied_filter_columns
+  if (nativeFilters && dataMask && chartId) {
+    const derivedColumns = new Set<string>();
+    Object.values(nativeFilters).forEach(filter => {
+      if (
+        filter.type === NativeFilterType.NativeFilter &&
+        filter.chartsInScope?.includes(chartId)
+      ) {
+        const filterState = dataMask[filter.id]?.filterState;
+        const hasValue = extractLabel(filterState) !== null;
+        if (hasValue && filter.targets?.[0]?.column?.name) {
+          derivedColumns.add(filter.targets[0].column.name);
+        }
+      }
+    });
+    return derivedColumns;
+  }
+
+  return new Set<string>();
+};
+
+export const getRejectedColumns = (chart: unknown): Set<string> =>
   new Set(
-    (chart?.queriesResponse?.[0]?.rejected_filters || []).map((filter: any) =>
+    getQueryFilterMetadata(chart, 'rejected_filters').map((filter: any) =>
       getColumnLabel(filter.column),
     ),
   );
@@ -279,11 +338,9 @@ const getStatus = ({
     // Filter without datasource
     return APPLIED_STATUS;
   }
-  if (column && rejectedColumns?.has(column))
+  if (column && hasValue && rejectedColumns?.has(column))
     return IndicatorStatus.Incompatible;
-  if (column && appliedColumns?.has(column) && hasValue) {
-    return APPLIED_STATUS;
-  }
+  if (column && appliedColumns?.has(column) && hasValue) return APPLIED_STATUS;
   return IndicatorStatus.Unset;
 };
 
@@ -296,6 +353,7 @@ export const selectChartCrossFilters = (
   appliedColumns: Set<string>,
   rejectedColumns: Set<string>,
   filterEmitter = false,
+  ignoredFilterIds: string[] = [],
 ): Indicator[] | CrossFilterIndicator[] => {
   let crossFilterIndicators: Indicator[] | CrossFilterIndicator[] = [];
   crossFilterIndicators = Object.values(chartConfiguration)
@@ -316,19 +374,27 @@ export const selectChartCrossFilters = (
         dataMask[chartConfig.id],
         chartLayoutItems,
       );
-      const filterStatus = getStatus({
-        label: filterIndicator.value,
-        column: filterIndicator.column
-          ? getColumnLabel(filterIndicator.column)
-          : undefined,
-        type: DataMaskType.CrossFilters,
-        appliedColumns,
-        rejectedColumns,
-      });
+      const filterStatus =
+        filterIndicator.value !== null &&
+        ignoredFilterIds.includes(String(chartConfig.id))
+          ? IndicatorStatus.Incompatible
+          : getStatus({
+              label: filterIndicator.value,
+              column: filterIndicator.column
+                ? getColumnLabel(filterIndicator.column)
+                : undefined,
+              type: DataMaskType.CrossFilters,
+              rejectedColumns,
+              appliedColumns,
+            });
 
       return { ...filterIndicator, status: filterStatus };
     })
-    .filter(filter => filter.status === IndicatorStatus.CrossFilterApplied);
+    .filter(
+      filter =>
+        filter.status === IndicatorStatus.CrossFilterApplied ||
+        filter.status === IndicatorStatus.Incompatible,
+    );
 
   return crossFilterIndicators;
 };
@@ -343,6 +409,7 @@ const cachedNativeFilterDataForChart: Record<
     dataMask: DataMaskStateWithId;
     appliedColumns: Set<string>;
     rejectedColumns: Set<string>;
+    ignoredFilterIds: string[];
   }
 > = {};
 
@@ -353,13 +420,26 @@ export const selectNativeIndicatorsForChart = (
   chart: any,
   chartLayoutItems: LayoutItem[],
   chartConfiguration: ChartConfiguration = defaultChartConfig,
+  sourceDatasources?: ChartDatasources,
 ): Indicator[] => {
-  const appliedColumns = getAppliedColumns(chart);
+  const ignoredFilterIds = getIgnoredDashboardFilterIds(
+    chart?.form_data ?? {},
+    nativeFilters,
+    dataMask,
+    sourceDatasources,
+  );
+  const appliedColumns = getAppliedColumnsWithFallback(
+    chart,
+    nativeFilters,
+    dataMask,
+    chartId,
+  );
   const rejectedColumns = getRejectedColumns(chart);
 
   const cachedFilterData = cachedNativeFilterDataForChart[chartId];
   if (
     cachedNativeIndicatorsForChart[chartId]?.length &&
+    areObjectsEqual(cachedFilterData.ignoredFilterIds, ignoredFilterIds) &&
     areObjectsEqual(cachedFilterData.appliedColumns, appliedColumns) &&
     areObjectsEqual(cachedFilterData.rejectedColumns, rejectedColumns) &&
     areObjectsEqual(cachedFilterData.nativeFilters, nativeFilters) &&
@@ -381,16 +461,25 @@ export const selectNativeIndicatorsForChart = (
         const column = nativeFilter.targets?.[0]?.column?.name;
         const filterState = dataMask[nativeFilter.id]?.filterState;
         const label = extractLabel(filterState);
+        // An ignored required-empty Value filter still carries a match-nothing
+        // predicate. Unlike a cleared mask, it has an effect to report.
+        const hasRequiredEmptyPredicate = Boolean(
+          dataMask[nativeFilter.id]?.extraFormData?.adhoc_filters?.length,
+        );
         return {
           column,
           name: nativeFilter.name,
           path: [nativeFilter.id],
-          status: getStatus({
-            label,
-            column,
-            rejectedColumns,
-            appliedColumns,
-          }),
+          status:
+            (label !== null || hasRequiredEmptyPredicate) &&
+            ignoredFilterIds.includes(nativeFilter.id)
+              ? IndicatorStatus.Incompatible
+              : getStatus({
+                  label,
+                  column,
+                  rejectedColumns,
+                  appliedColumns,
+                }),
           value: label,
         };
       });
@@ -400,15 +489,31 @@ export const selectNativeIndicatorsForChart = (
     dataMask,
     chartId,
     chartLayoutItems,
-    chartConfiguration,
+    {
+      ...Object.fromEntries(
+        ignoredFilterIds
+          .filter(id => !nativeFilters?.[id])
+          .map(id => [
+            id,
+            {
+              id: Number(id),
+              crossFilters: { scope: 'global', chartsInScope: [chartId] },
+            },
+          ]),
+      ),
+      ...chartConfiguration,
+    },
     appliedColumns,
     rejectedColumns,
+    false,
+    ignoredFilterIds,
   );
   const indicators = crossFilterIndicators.concat(
     nativeFilterIndicators as Indicator[],
   );
   cachedNativeIndicatorsForChart[chartId] = indicators;
   cachedNativeFilterDataForChart[chartId] = {
+    ignoredFilterIds,
     nativeFilters,
     chartLayoutItems,
     chartConfiguration,

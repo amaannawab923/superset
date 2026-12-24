@@ -20,6 +20,7 @@
 import {
   createD3NumberFormatter,
   createDurationFormatter,
+  createLengthFormatter,
   createSiAtMostNDigitFormatter,
   createMemoryFormatter,
   formatNumber,
@@ -30,19 +31,18 @@ import {
   PREVIEW_VALUE,
 } from '@superset-ui/core';
 
-describe('index', () => {
-  it('exports modules', () => {
-    [
-      createD3NumberFormatter,
-      createDurationFormatter,
-      createSiAtMostNDigitFormatter,
-      createMemoryFormatter,
-      formatNumber,
-      getNumberFormatter,
-      getNumberFormatterRegistry,
-      NumberFormats,
-      NumberFormatter,
-      PREVIEW_VALUE,
-    ].forEach(x => expect(x).toBeDefined());
-  });
+test('index exports modules', () => {
+  [
+    createD3NumberFormatter,
+    createDurationFormatter,
+    createLengthFormatter,
+    createSiAtMostNDigitFormatter,
+    createMemoryFormatter,
+    formatNumber,
+    getNumberFormatter,
+    getNumberFormatterRegistry,
+    NumberFormats,
+    NumberFormatter,
+    PREVIEW_VALUE,
+  ].forEach(x => expect(x).toBeDefined());
 });

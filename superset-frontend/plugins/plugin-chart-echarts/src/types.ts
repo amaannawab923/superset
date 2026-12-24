@@ -33,7 +33,7 @@ import {
   ChartMetadata,
 } from '@superset-ui/core';
 import type { EChartsCoreOption, EChartsType } from 'echarts/core';
-import type { TooltipMarker } from 'echarts/types/src/util/format';
+import type { ECElementEvent } from 'echarts/types/src/util/types';
 import { StackControlsValue } from './constants';
 
 export type EchartsStylesProps = {
@@ -50,7 +50,10 @@ export interface EchartsProps {
   height: number;
   width: number;
   echartOptions: EChartsCoreOption;
+  /** Restore overlays after setOption. Cleanup runs before the next update or unmount. */
+  onOptionsApplied?: () => void | (() => void);
   eventHandlers?: EventHandlers;
+  queryEventHandlers?: QueryEventHandlers;
   zrEventHandlers?: EventHandlers;
   selectedValues?: Record<number, string>;
   forceClear?: boolean;
@@ -87,11 +90,11 @@ export enum LegendType {
 }
 
 export type ForecastValue = {
-  marker: TooltipMarker;
   observation?: number;
   forecastTrend?: number;
   forecastLower?: number;
   forecastUpper?: number;
+  color?: string;
 };
 
 export type LegendFormData = {
@@ -100,9 +103,22 @@ export type LegendFormData = {
   legendType: LegendType;
   showLegend: boolean;
   legendSort: 'asc' | 'desc' | null;
+  showSelectorLegend: boolean;
+};
+
+export type HighlightFormData = {
+  showHighlightLegend?: boolean;
+  highlightOpacity?: number;
+  highlightDeselectedSeries?: string[];
 };
 
 export type EventHandlers = Record<string, { (props: any): void }>;
+
+export type QueryEventHandlers = {
+  name: string;
+  query: string;
+  handler: (props: ECElementEvent) => void;
+}[];
 
 export enum LabelPositionEnum {
   Top = 'top',
@@ -128,6 +144,7 @@ export interface BaseTransformedProps<F> {
   echartOptions: EChartsCoreOption;
   formData: F;
   height: number;
+  isRefreshing?: boolean;
   onContextMenu?: (
     clientX: number,
     clientY: number,

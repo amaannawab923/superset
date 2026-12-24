@@ -17,6 +17,7 @@
  * under the License.
  */
 import {
+  type ComponentProps,
   FunctionComponent,
   useState,
   useRef,
@@ -25,8 +26,10 @@ import {
   ChangeEvent,
 } from 'react';
 
-import { SupersetClient, t, getClientErrorObject } from '@superset-ui/core';
-import { styled, Alert } from '@apache-superset/core/ui';
+import { t } from '@apache-superset/core/translation';
+import { SupersetClient, getClientErrorObject } from '@superset-ui/core';
+import { Alert } from '@apache-superset/core/components';
+import { styled } from '@apache-superset/core/theme';
 import {
   Button,
   Constants,
@@ -35,12 +38,13 @@ import {
   Loading,
   Modal,
   TableView,
+  type InputRef,
 } from '@superset-ui/core/components';
 import {
   ServerPagination,
   SortByType,
 } from '@superset-ui/core/components/TableView/types';
-import { FacePile } from 'src/components';
+import { SubjectPile } from 'src/features/subjects/SubjectPile';
 import { useListViewResource } from 'src/views/CRUD/hooks';
 import Dataset from 'src/types/Dataset';
 import { useDebouncedEffect } from 'src/explore/exploreUtils';
@@ -49,8 +53,8 @@ import {
   SORT_BY as DATASET_SORT_BY,
 } from 'src/features/datasets/constants';
 import withToasts from 'src/components/MessageToasts/withToasts';
-import { InputRef } from 'antd';
 import type { Datasource, ChangeDatasourceModalProps } from '../types';
+import { datasetLabelLower } from 'src/features/semanticLayers/label';
 
 const CONFIRM_WARNING_MESSAGE = t(
   'Warning! Changing the dataset may break the chart if the metadata does not exist.',
@@ -81,13 +85,30 @@ const ConfirmModalStyled = styled.div`
   }
 `;
 
-const StyledSpan = styled.span`
+const StyledSpan = styled.button`
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
   cursor: pointer;
   color: ${({ theme }) => theme.colorPrimaryText};
   &: hover {
     color: ${({ theme }) => theme.colorPrimaryTextActive};
   }
 `;
+
+function EditorsCell({
+  row: {
+    original: { editors = [] },
+  },
+}: {
+  row: {
+    original: { editors?: ComponentProps<typeof SubjectPile>['subjects'] };
+  };
+}) {
+  return <SubjectPile subjects={editors} />;
+}
 
 const ChangeDatasourceModal: FunctionComponent<ChangeDatasourceModalProps> = ({
   addDangerToast,
@@ -107,7 +128,11 @@ const ChangeDatasourceModal: FunctionComponent<ChangeDatasourceModalProps> = ({
   const {
     state: { loading, resourceCollection, resourceCount },
     fetchData,
-  } = useListViewResource<Dataset>('dataset', t('dataset'), addDangerToast);
+  } = useListViewResource<Dataset>(
+    'dataset',
+    datasetLabelLower(),
+    addDangerToast,
+  );
 
   const selectDatasource = useCallback((datasource: Datasource) => {
     setConfirmChange(true);
@@ -164,46 +189,55 @@ const ChangeDatasourceModal: FunctionComponent<ChangeDatasourceModalProps> = ({
     setPageIndex(0);
   };
 
-  const handleChangeConfirm = () => {
-    SupersetClient.get({
-      endpoint: `/api/v1/dataset/${confirmedDataset?.id}`,
-    })
-      .then(({ json }) => {
-        // eslint-disable-next-line no-param-reassign
-        json.result.type = 'table';
-        onDatasourceSave(json.result);
-        onChange(`${confirmedDataset?.id}__table`);
-      })
-      .catch(response => {
-        getClientErrorObject(response).then(
-          ({ error, message }: { error: any; message: string }) => {
-            const errorMessage = error
-              ? error.error || error.statusText || error
-              : message;
-            addDangerToast(errorMessage);
-          },
-        );
+  const handleChangeConfirm = async () => {
+    try {
+      const { json } = await SupersetClient.get({
+        endpoint: `/api/v1/dataset/${confirmedDataset?.id}`,
       });
-    onHide();
-    addSuccessToast(t('Successfully changed dataset!'));
+      // eslint-disable-next-line no-param-reassign
+      json.result.type = 'table';
+      onDatasourceSave(json.result);
+      onChange(`${confirmedDataset?.id}__table`);
+      onHide();
+      addSuccessToast(t('Successfully changed %s!', datasetLabelLower()));
+    } catch (response) {
+      getClientErrorObject(response).then(
+        ({ error, message }: { error: any; message: string }) => {
+          const errorMessage = error
+            ? error.error || error.statusText || error
+            : message;
+          addDangerToast(errorMessage);
+        },
+      );
+    }
   };
 
   const handlerCancelConfirm = () => {
     setConfirmChange(false);
   };
 
+  const renderNameCell = useCallback(
+    ({ row: { original } }: { row: { original: Dataset } }) => (
+      <StyledSpan
+        type="button"
+        data-test="datasource-link"
+        onClick={() =>
+          selectDatasource({
+            type: 'table',
+            uid: `${original.id}__table`,
+            ...original,
+          })
+        }
+      >
+        {original?.table_name}
+      </StyledSpan>
+    ),
+    [selectDatasource],
+  );
+
   const columns = [
     {
-      Cell: ({ row: { original } }: any) => (
-        <StyledSpan
-          role="button"
-          tabIndex={0}
-          data-test="datasource-link"
-          onClick={() => selectDatasource({ type: 'table', ...original })}
-        >
-          {original?.table_name}
-        </StyledSpan>
-      ),
+      Cell: renderNameCell,
       Header: t('Name'),
       accessor: 'table_name',
       id: 'table_name',
@@ -226,13 +260,9 @@ const ChangeDatasourceModal: FunctionComponent<ChangeDatasourceModalProps> = ({
       id: 'database.database_name',
     },
     {
-      Cell: ({
-        row: {
-          original: { owners = [] },
-        },
-      }: any) => <FacePile users={owners} />,
-      Header: t('Owners'),
-      id: 'owners',
+      Cell: EditorsCell,
+      Header: t('Editors'),
+      id: 'editors',
       disableSortBy: true,
     },
   ];
@@ -251,7 +281,7 @@ const ChangeDatasourceModal: FunctionComponent<ChangeDatasourceModalProps> = ({
       onHide={onHide}
       responsive
       name="Swap dataset"
-      title={t('Swap dataset')}
+      title={t('Swap %s', datasetLabelLower())}
       width={confirmChange ? '432px' : ''}
       height={confirmChange ? 'auto' : '540px'}
       hideFooter={!confirmChange}

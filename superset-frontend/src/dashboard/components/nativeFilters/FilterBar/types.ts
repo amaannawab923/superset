@@ -23,6 +23,8 @@ import {
   DataMaskStateWithId,
   Divider,
   Filter,
+  ChartCustomization,
+  ChartCustomizationDivider,
 } from '@superset-ui/core';
 import { FilterBarOrientation } from 'src/dashboard/types';
 
@@ -31,13 +33,21 @@ interface CommonFiltersBarProps {
   canEdit: boolean;
   dataMaskSelected: DataMaskStateWithId;
   filterValues: (Filter | Divider)[];
+  chartCustomizationValues: (ChartCustomization | ChartCustomizationDivider)[];
   isInitialized: boolean;
+  onRestoreDefaults?: () => void;
   onSelectionChange: (
     filter: Pick<Filter, 'id'> & Partial<Filter>,
     dataMask: Partial<DataMask>,
   ) => void;
-  clearAllTriggers?: Record<string, boolean>;
+  onPendingCustomizationDataMaskChange: (
+    customizationId: string,
+    dataMask: DataMask,
+  ) => void;
+  clearAllTriggers?: Record<string, boolean | DataMask>;
   onClearAllComplete?: (filterId: string) => void;
+  cascadeReinitTriggers?: Record<string, number>;
+  onCascadeReinitComplete?: (filterId: string) => void;
 }
 
 interface VerticalBarConfig {
@@ -46,6 +56,11 @@ interface VerticalBarConfig {
   offset: number;
   toggleFiltersBar: any;
   width: number;
+  /**
+   * Renders the bar for a mobile drawer: full-width, in normal document
+   * flow, without the header or the collapsed-bar affordance.
+   */
+  mobileMode?: boolean;
 }
 
 export interface FiltersBarProps {

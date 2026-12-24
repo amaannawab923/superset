@@ -16,11 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { t } from '@apache-superset/core/translation';
 import {
   ensureIsArray,
   NO_TIME_RANGE,
   QueryFormData,
-  t,
   validateNonEmpty,
 } from '@superset-ui/core';
 import {
@@ -29,7 +29,7 @@ import {
   ControlState,
   ExtraControlProps,
 } from '../types';
-import { getTemporalColumns } from '../utils';
+import { getDatasetDefaultTimeFilter, getTemporalColumns } from '../utils';
 
 const getAxisLabel = (
   formData: QueryFormData,
@@ -80,9 +80,9 @@ export const datePickerInAdhocFilterMixin: Pick<
     // 2) there was a time filter in adhoc filters
     if (
       state?.controls?.time_range?.value ||
-      ensureIsArray(control.value).findIndex(
+      ensureIsArray(control.value).some(
         (flt: any) => flt?.operator === 'TEMPORAL_RANGE',
-      ) > -1
+      )
     ) {
       return undefined;
     }
@@ -114,7 +114,11 @@ export const datePickerInAdhocFilterMixin: Pick<
           clause: 'WHERE',
           subject: temporalColumn,
           operator: 'TEMPORAL_RANGE',
-          comparator: state?.common?.conf?.DEFAULT_TIME_FILTER || NO_TIME_RANGE,
+          comparator:
+            state?.initialTimeRange ||
+            getDatasetDefaultTimeFilter(state?.datasource) ||
+            state?.common?.conf?.DEFAULT_TIME_FILTER ||
+            NO_TIME_RANGE,
           expressionType: 'SIMPLE',
         },
       ];

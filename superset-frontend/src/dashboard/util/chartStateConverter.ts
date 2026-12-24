@@ -19,6 +19,7 @@
 
 import type {
   ChartStateConverter,
+  ChartStateConverterOptions,
   BackendOwnState,
   JsonObject,
 } from '@superset-ui/core';
@@ -44,14 +45,18 @@ class ChartStateConverterRegistry {
    * Convert chart-specific state to backend-compatible ownState format.
    * Returns an empty object if no converter is registered for the viz type.
    */
-  convert(vizType: string, chartState: JsonObject): Partial<BackendOwnState> {
+  convert(
+    vizType: string,
+    chartState: JsonObject,
+    options?: ChartStateConverterOptions,
+  ): Partial<BackendOwnState> {
     const converter = this.converters.get(vizType);
     if (!converter) {
       return {};
     }
 
     try {
-      return converter(chartState);
+      return converter(chartState, options);
     } catch (error) {
       // Log error but don't throw - graceful degradation
       console.warn(
@@ -115,8 +120,9 @@ export function registerChartStateConverter(
 export function convertChartStateToOwnState(
   vizType: string,
   chartState: JsonObject,
+  options?: ChartStateConverterOptions,
 ): Partial<BackendOwnState> {
-  return registry.convert(vizType, chartState);
+  return registry.convert(vizType, chartState, options);
 }
 
 /**
@@ -128,6 +134,26 @@ export function convertChartStateToOwnState(
 export function hasChartStateConverter(vizType: string): boolean {
   return registry.has(vizType);
 }
+
+export const createOwnStateWithChartState = (
+  baseOwnState: JsonObject,
+  chartState: { state?: JsonObject } | undefined,
+  vizTypeArg: string,
+): JsonObject => {
+  if (!hasChartStateConverter(vizTypeArg)) {
+    return baseOwnState;
+  }
+  const state = chartState?.state;
+  if (!state) {
+    return baseOwnState;
+  }
+  const convertedState = convertChartStateToOwnState(vizTypeArg, state);
+  return {
+    ...baseOwnState,
+    ...convertedState,
+    chartState: state,
+  };
+};
 
 /**
  * Check if a dashboard contains any charts with registered state converters

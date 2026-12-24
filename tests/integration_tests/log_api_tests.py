@@ -22,7 +22,7 @@ from typing import Optional
 from unittest.mock import ANY
 
 from flask_appbuilder.security.sqla.models import User
-import prison
+import rison
 from unittest.mock import patch
 
 from superset import db
@@ -41,6 +41,7 @@ from tests.integration_tests.test_app import app  # noqa: F401
 
 EXPECTED_COLUMNS = [
     "action",
+    "canvas_id",
     "dashboard_id",
     "dttm",
     "duration_ms",
@@ -80,7 +81,7 @@ class TestLogApi(SupersetTestCase):
             self.insert_log("some_action", admin_user)
             self.login(ADMIN_USERNAME)
             arguments = {"filters": [{"col": "action", "opr": "sw", "value": "some_"}]}
-            uri = f"api/v1/log/?q={prison.dumps(arguments)}"
+            uri = f"api/v1/log/?q={rison.dumps(arguments)}"
             rv = self.client.get(uri)
             assert rv.status_code == 404
 
@@ -92,7 +93,7 @@ class TestLogApi(SupersetTestCase):
         log = self.insert_log("some_action", admin_user)
         self.login(ADMIN_USERNAME)
         arguments = {"filters": [{"col": "action", "opr": "sw", "value": "some_"}]}
-        uri = f"api/v1/log/?q={prison.dumps(arguments)}"
+        uri = f"api/v1/log/?q={rison.dumps(arguments)}"
         rv = self.client.get(uri)
         assert rv.status_code == 200
         response = json.loads(rv.data.decode("utf-8"))
@@ -199,13 +200,68 @@ class TestLogApi(SupersetTestCase):
                 {
                     "action": "log",
                     "item_type": "dashboard",
-                    "item_url": "/superset/dashboard/dash_slug/",
+                    "item_url": "/dashboard/dash_slug/",
                     "item_title": "dash_title",
                     "time": ANY,
                     "time_delta_humanized": ANY,
                 }
             ]
         }
+
+    @with_feature_flags(ENABLE_I18N_ASSET_TRANSLATIONS=True)
+    def test_get_recent_activity_localized_title(self):
+        """
+        Log API: recent activity localizes item_title via TRANSLATION_HOOK
+        when asset-metadata translation is enabled and a non-default locale
+        is active. The canonical title is preserved as the translation source.
+        """
+        admin_user = self.get_user("admin")
+        self.login(ADMIN_USERNAME)
+        dash = create_dashboard("loc_slug", "Sales Dashboard", "{}", [])
+        log1 = self.insert_log(
+            "log",
+            admin_user,
+            dashboard_id=dash.id,
+            json='{"event_name": "mount_dashboard"}',
+        )
+
+        def _hook(default_text, locale, **kwargs):
+            if locale == "mi" and default_text == "Sales Dashboard":
+                return "Papatohu Hokohoko"
+            return None
+
+        languages = {
+            "en": {"flag": "us", "name": "English"},
+            "mi": {"flag": "nz", "name": "Māori"},
+        }
+        try:
+            with (
+                patch.dict(
+                    app.config,
+                    {"LANGUAGES": languages, "TRANSLATION_HOOK": _hook},
+                ),
+                patch("superset.utils.i18n.get_locale", return_value="mi"),
+            ):
+                rv = self.client.get("api/v1/log/recent_activity/")
+                assert rv.status_code == 200
+                response = json.loads(rv.data.decode("utf-8"))
+
+            # Find our dashboard's entry by URL rather than assuming ordering,
+            # since the shared test database may contain other recent activity.
+            ours = [
+                item
+                for item in response["result"]
+                if item.get("item_url") == "/dashboard/loc_slug/"
+            ]
+            assert ours, "expected the seeded dashboard in recent activity"
+            assert ours[0]["item_title"] == "Papatohu Hokohoko"
+        finally:
+            # Cleanup runs even when an assertion above fails: these rows live in
+            # a database shared with every other integration test, and leaking
+            # them breaks unrelated counts downstream.
+            db.session.delete(log1)
+            db.session.delete(dash)
+            db.session.commit()
 
     def test_get_recent_activity_actions_filter(self):
         """
@@ -228,7 +284,7 @@ class TestLogApi(SupersetTestCase):
         )
 
         arguments = {"actions": ["mount_dashboard"]}
-        uri = f"api/v1/log/recent_activity/?q={prison.dumps(arguments)}"
+        uri = f"api/v1/log/recent_activity/?q={rison.dumps(arguments)}"
         rv = self.client.get(uri)
 
         db.session.delete(log)
@@ -263,7 +319,7 @@ class TestLogApi(SupersetTestCase):
         )
 
         arguments = {"distinct": False}
-        uri = f"api/v1/log/recent_activity/?q={prison.dumps(arguments)}"
+        uri = f"api/v1/log/recent_activity/?q={rison.dumps(arguments)}"
         rv = self.client.get(uri)
 
         db.session.delete(log)
@@ -308,7 +364,7 @@ class TestLogApi(SupersetTestCase):
         log.dttm = now - timedelta(days=2)
 
         arguments = {"page": 0, "page_size": 2}
-        uri = f"api/v1/log/recent_activity/?q={prison.dumps(arguments)}"
+        uri = f"api/v1/log/recent_activity/?q={rison.dumps(arguments)}"
         rv = self.client.get(uri)
 
         assert rv.status_code == 200
@@ -318,7 +374,7 @@ class TestLogApi(SupersetTestCase):
                 {
                     "action": "log",
                     "item_type": "dashboard",
-                    "item_url": "/superset/dashboard/dash3_slug/",
+                    "item_url": "/dashboard/dash3_slug/",
                     "item_title": "dash3_title",
                     "time": ANY,
                     "time_delta_humanized": ANY,
@@ -326,7 +382,7 @@ class TestLogApi(SupersetTestCase):
                 {
                     "action": "log",
                     "item_type": "dashboard",
-                    "item_url": "/superset/dashboard/dash2_slug/",
+                    "item_url": "/dashboard/dash2_slug/",
                     "item_title": "dash2_title",
                     "time": ANY,
                     "time_delta_humanized": ANY,
@@ -335,7 +391,7 @@ class TestLogApi(SupersetTestCase):
         }
 
         arguments = {"page": 1, "page_size": 2}
-        uri = f"api/v1/log/recent_activity/?q={prison.dumps(arguments)}"
+        uri = f"api/v1/log/recent_activity/?q={rison.dumps(arguments)}"
         rv = self.client.get(uri)
 
         db.session.delete(log)
@@ -353,7 +409,7 @@ class TestLogApi(SupersetTestCase):
                 {
                     "action": "log",
                     "item_type": "dashboard",
-                    "item_url": "/superset/dashboard/dash_slug/",
+                    "item_url": "/dashboard/dash_slug/",
                     "item_title": "dash_title",
                     "time": ANY,
                     "time_delta_humanized": ANY,

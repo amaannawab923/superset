@@ -26,58 +26,95 @@ import {
   useRef,
   useState,
 } from 'react';
+import { t } from '@apache-superset/core/translation';
 import {
   DataMask,
   DataMaskStateWithId,
   Filter,
   Divider,
-  t,
   isNativeFilterWithDataMask,
+  NativeFilterTarget,
+  ChartCustomization,
+  isChartCustomizationDivider,
+  ChartCustomizationDivider,
 } from '@superset-ui/core';
-import { css, SupersetTheme, useTheme, styled } from '@apache-superset/core/ui';
+import {
+  css,
+  SupersetTheme,
+  useTheme,
+  styled,
+} from '@apache-superset/core/theme';
 import {
   createHtmlPortalNode,
   InPortal,
   OutPortal,
 } from 'react-reverse-portal';
-import { useSelector } from 'react-redux';
+import { useSelector, useDispatch } from 'react-redux';
 import {
   useDashboardHasTabs,
   useSelectFiltersInScope,
+  useSelectCustomizationsInScope,
 } from 'src/dashboard/components/nativeFilters/state';
 import { FilterBarOrientation, RootState } from 'src/dashboard/types';
 import {
   DropdownContainer,
+  type DropdownItem,
   type DropdownRef as DropdownContainerRef,
   Typography,
 } from '@superset-ui/core/components';
 import { Icons } from '@superset-ui/core/components/Icons';
 import { useChartIds } from 'src/dashboard/util/charts/useChartIds';
 import { useChartLayoutItems } from 'src/dashboard/util/useChartLayoutItems';
-import { ChartCustomizationItem } from 'src/dashboard/components/nativeFilters/ChartCustomization/types';
+import { setPendingChartCustomization } from 'src/dashboard/actions/chartCustomizationActions';
+import { getInitialDataMask } from 'src/dataMask/reducer';
 import { FiltersOutOfScopeCollapsible } from '../FiltersOutOfScopeCollapsible';
+import { CustomizationsOutOfScopeCollapsible } from '../CustomizationsOutOfScopeCollapsible';
 import { useFilterControlFactory } from '../useFilterControlFactory';
 import { FiltersDropdownContent } from '../FiltersDropdownContent';
-import crossFiltersSelector from '../CrossFilters/selectors';
+import { crossFiltersSelector } from '../CrossFilters/selectors';
+import { CrossFilterIndicator } from '../../selectors';
 import CrossFilter from '../CrossFilters/CrossFilter';
 import { useFilterOutlined } from '../useFilterOutlined';
-import { useChartsVerboseMaps } from '../utils';
-import GroupByFilterCard from '../../ChartCustomization/GroupByFilterCard';
-import { selectChartCustomizationItems } from '../../ChartCustomization/selectors';
+import { isRequiredFirst, useChartsVerboseMaps } from '../utils';
+import {
+  getFilterDisplayName,
+  isHiddenSemanticCustomization,
+} from '../../utils';
+import FilterControl from './FilterControl';
+import FilterDivider from './FilterDivider';
+
+function addDataMaskToCustomization(
+  customization: ChartCustomization,
+  dataMaskSelected: DataMaskStateWithId,
+): ChartCustomization & { dataMask: DataMask } {
+  const dataMask =
+    dataMaskSelected[customization.id] ?? getInitialDataMask(customization.id);
+  return { ...customization, dataMask };
+}
 
 type FilterControlsProps = {
   dataMaskSelected: DataMaskStateWithId;
   onFilterSelectionChange: (filter: Filter, dataMask: DataMask) => void;
-  clearAllTriggers?: Record<string, boolean>;
+  onPendingCustomizationDataMaskChange: (
+    customizationId: string,
+    dataMask: DataMask,
+  ) => void;
+  chartCustomizationValues: (ChartCustomization | ChartCustomizationDivider)[];
+  clearAllTriggers?: Record<string, boolean | DataMask>;
   onClearAllComplete?: (filterId: string) => void;
+  cascadeReinitTriggers?: Record<string, number>;
+  onCascadeReinitComplete?: (filterId: string) => void;
   hideHeader?: boolean;
+  orientation?: FilterBarOrientation;
 };
 
-const SectionContainer = styled.div`
-  margin-bottom: ${({ theme }) => theme.sizeUnit * 3}px;
-`;
-
-const SectionHeader = styled.div`
+const SectionHeader = styled.button`
+  appearance: none;
+  border: none;
+  background: none;
+  font: inherit;
+  text-align: left;
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -120,14 +157,21 @@ const ChartCustomizationContent = styled.div`
 const FilterControls: FC<FilterControlsProps> = ({
   dataMaskSelected,
   onFilterSelectionChange,
+  onPendingCustomizationDataMaskChange,
+  chartCustomizationValues,
   clearAllTriggers,
   onClearAllComplete,
+  cascadeReinitTriggers,
+  onCascadeReinitComplete,
   hideHeader = false,
+  orientation,
 }) => {
   const theme = useTheme();
-  const filterBarOrientation = useSelector<RootState, FilterBarOrientation>(
+  const dispatch = useDispatch();
+  const savedOrientation = useSelector<RootState, FilterBarOrientation>(
     ({ dashboardInfo }) => dashboardInfo.filterBarOrientation,
   );
+  const filterBarOrientation = orientation ?? savedOrientation;
 
   const { outlinedFilterId, lastUpdated } = useFilterOutlined();
 
@@ -140,11 +184,6 @@ const FilterControls: FC<FilterControlsProps> = ({
   const chartIds = useChartIds();
   const chartLayoutItems = useChartLayoutItems();
   const verboseMaps = useChartsVerboseMaps();
-
-  const chartCustomizationItems = useSelector<
-    RootState,
-    ChartCustomizationItem[]
-  >(state => selectChartCustomizationItems(state));
 
   const selectedCrossFilters = useMemo(
     () =>
@@ -161,32 +200,52 @@ const FilterControls: FC<FilterControlsProps> = ({
     onFilterSelectionChange,
     clearAllTriggers,
     onClearAllComplete,
+    cascadeReinitTriggers,
+    onCascadeReinitComplete,
   );
-  const portalNodes = useMemo(() => {
-    const nodes = new Array(filtersWithValues.length);
-    for (let i = 0; i < filtersWithValues.length; i += 1) {
-      nodes[i] = createHtmlPortalNode();
-    }
-    return nodes;
-  }, [filtersWithValues.length]);
+  const portalNodes = useMemo(
+    () =>
+      Array.from({ length: filtersWithValues.length }, () =>
+        createHtmlPortalNode(),
+      ),
+    [filtersWithValues.length],
+  );
 
   const filterIds = new Set(filtersWithValues.map(item => item.id));
 
   const [filtersInScope, filtersOutOfScope] =
     useSelectFiltersInScope(filtersWithValues);
 
+  const filteredChartCustomizationValues = useMemo(
+    () =>
+      chartCustomizationValues.filter(
+        item => !item.removed && !isHiddenSemanticCustomization(item),
+      ),
+    [chartCustomizationValues],
+  );
+
+  const [customizationsInScope, customizationsOutOfScope] =
+    useSelectCustomizationsInScope(filteredChartCustomizationValues);
+
   const hasRequiredFirst = useMemo(
-    () => filtersWithValues.some(filter => filter.requiredFirst),
+    () => filtersWithValues.some(isRequiredFirst),
     [filtersWithValues],
   );
 
   const dashboardHasTabs = useDashboardHasTabs();
   const showCollapsePanel = dashboardHasTabs && filtersWithValues.length > 0;
+  const showCustomizationCollapsePanel =
+    dashboardHasTabs && filteredChartCustomizationValues.length > 0;
 
   const [sectionsOpen, setSectionsOpen] = useState({
     filters: true,
     chartCustomization: true,
   });
+
+  const showFiltersOutOfScope =
+    showCollapsePanel &&
+    (hideHeader || sectionsOpen.filters) &&
+    filtersOutOfScope.length > 0;
 
   const toggleSection = useCallback((section: keyof typeof sectionsOpen) => {
     setSectionsOpen(prev => ({
@@ -194,6 +253,33 @@ const FilterControls: FC<FilterControlsProps> = ({
       [section]: !prev[section],
     }));
   }, []);
+
+  const handleChartCustomizationChange = useCallback(
+    (customizationItem: ChartCustomization, dataMask: DataMask) => {
+      const columnValue = dataMask.ownState?.column;
+      const existingTarget = customizationItem.targets?.[0] || {};
+
+      dispatch(
+        setPendingChartCustomization({
+          ...customizationItem,
+          targets: [
+            {
+              ...existingTarget,
+              ...(columnValue && {
+                column: {
+                  ...existingTarget.column,
+                  name: columnValue,
+                },
+              }),
+            },
+          ] as [Partial<NativeFilterTarget>],
+        }),
+      );
+
+      onPendingCustomizationDataMaskChange(customizationItem.id, dataMask);
+    },
+    [dispatch, onPendingCustomizationDataMaskChange],
+  );
 
   const renderer = useCallback(
     ({ id }: Filter | Divider, index: number | undefined) => {
@@ -211,22 +297,48 @@ const FilterControls: FC<FilterControlsProps> = ({
     [filtersWithValues, portalNodes],
   );
 
+  const customizationRenderer = useCallback(
+    (item: ChartCustomization | ChartCustomizationDivider, _index: number) => {
+      if (isChartCustomizationDivider(item)) {
+        return (
+          <FilterDivider
+            key={item.id}
+            title={item.title}
+            description={item.description}
+            orientation={FilterBarOrientation.Vertical}
+          />
+        );
+      }
+      const filterWithDataMask = addDataMaskToCustomization(
+        item,
+        dataMaskSelected,
+      );
+      return (
+        <FilterControl
+          key={item.id}
+          filter={filterWithDataMask}
+          dataMaskSelected={dataMaskSelected}
+          onFilterSelectionChange={(_, dataMask) =>
+            handleChartCustomizationChange(item, dataMask)
+          }
+          orientation={FilterBarOrientation.Vertical}
+          overflow={false}
+        />
+      );
+    },
+    [dataMaskSelected, handleChartCustomizationChange],
+  );
+
   const renderVerticalContent = useCallback(
     () => (
       <>
         {filtersInScope.length > 0 && (
-          <SectionContainer>
+          <div>
             {!hideHeader && (
               <SectionHeader
+                type="button"
+                aria-expanded={sectionsOpen.filters}
                 onClick={() => toggleSection('filters')}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    toggleSection('filters');
-                  }
-                }}
-                role="button"
-                tabIndex={0}
               >
                 <Title
                   level={5}
@@ -247,10 +359,10 @@ const FilterControls: FC<FilterControlsProps> = ({
               <SectionContent>{filtersInScope.map(renderer)}</SectionContent>
             )}
             {(hideHeader || sectionsOpen.filters) && <StyledDivider />}
-          </SectionContainer>
+          </div>
         )}
 
-        {showCollapsePanel && (hideHeader || sectionsOpen.filters) && (
+        {showFiltersOutOfScope && (
           <FiltersOutOfScopeCollapsible
             filtersOutOfScope={filtersOutOfScope}
             renderer={renderer}
@@ -258,19 +370,13 @@ const FilterControls: FC<FilterControlsProps> = ({
           />
         )}
 
-        {chartCustomizationItems.length > 0 && (
-          <SectionContainer>
+        {customizationsInScope.length > 0 && (
+          <div>
             {!hideHeader && (
               <SectionHeader
+                type="button"
+                aria-expanded={sectionsOpen.chartCustomization}
                 onClick={() => toggleSection('chartCustomization')}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    toggleSection('chartCustomization');
-                  }
-                }}
-                role="button"
-                tabIndex={0}
               >
                 <Title
                   level={5}
@@ -282,7 +388,7 @@ const FilterControls: FC<FilterControlsProps> = ({
                     lineHeight: 1.3,
                   }}
                 >
-                  {t('Chart Customization')}
+                  {t('Display controls')}
                 </Title>
                 <StyledIcon
                   iconSize="m"
@@ -293,22 +399,26 @@ const FilterControls: FC<FilterControlsProps> = ({
             {(hideHeader || sectionsOpen.chartCustomization) && (
               <SectionContent>
                 <ChartCustomizationContent>
-                  {chartCustomizationItems
-                    .filter(item => !item.removed)
-                    .map(item => (
-                      <GroupByFilterCard
-                        key={item.id}
-                        customizationItem={item}
-                      />
-                    ))}
+                  {customizationsInScope.map((item, index) =>
+                    customizationRenderer(item, index),
+                  )}
                 </ChartCustomizationContent>
               </SectionContent>
             )}
             {(hideHeader || sectionsOpen.chartCustomization) && (
               <StyledDivider />
             )}
-          </SectionContainer>
+          </div>
         )}
+
+        {showCustomizationCollapsePanel &&
+          (hideHeader || sectionsOpen.chartCustomization) && (
+            <CustomizationsOutOfScopeCollapsible
+              customizationsOutOfScope={customizationsOutOfScope}
+              renderer={customizationRenderer}
+              forceRender={false}
+            />
+          )}
       </>
     ),
     [
@@ -317,9 +427,13 @@ const FilterControls: FC<FilterControlsProps> = ({
       showCollapsePanel,
       filtersOutOfScope,
       hasRequiredFirst,
-      chartCustomizationItems,
+      customizationsInScope,
+      customizationsOutOfScope,
+      showCustomizationCollapsePanel,
+      customizationRenderer,
       sectionsOpen,
       toggleSection,
+      theme,
       hideHeader,
     ],
   );
@@ -344,13 +458,26 @@ const FilterControls: FC<FilterControlsProps> = ({
     return [...activeOverflowedFilters, ...overflowedCrossFilters];
   }, [overflowedCrossFilters, overflowedFiltersInScope]);
 
+  const overflowedCustomizationsInScope = useMemo(
+    () =>
+      customizationsInScope.filter(({ id }) =>
+        overflowedIds?.includes(`chart-customization-${id}`),
+      ),
+    [customizationsInScope, overflowedIds],
+  );
+
   const rendererCrossFilter = useCallback(
-    (crossFilter, orientation, last) => (
+    (
+      crossFilter: CrossFilterIndicator,
+      orientation: FilterBarOrientation,
+      last: CrossFilterIndicator | undefined,
+    ) => (
       <CrossFilter
         filter={crossFilter}
         orientation={orientation}
         last={
           filtersInScope.length > 0 &&
+          !!last &&
           `${last.name}${last.emitterId}` ===
             `${crossFilter.name}${crossFilter.emitterId}`
         }
@@ -386,7 +513,7 @@ const FilterControls: FC<FilterControlsProps> = ({
     const dividerItems = [];
     if (
       (crossFilters.length > 0 || nativeFiltersInScope.length > 0) &&
-      chartCustomizationItems.length > 0
+      customizationsInScope.length > 0
     ) {
       dividerItems.push({
         id: 'chart-customization-divider',
@@ -405,9 +532,27 @@ const FilterControls: FC<FilterControlsProps> = ({
       });
     }
 
-    const chartCustomizations = chartCustomizationItems
-      .filter(item => !item.removed)
-      .map(item => ({
+    const chartCustomizations = customizationsInScope.map(item => {
+      if (isChartCustomizationDivider(item)) {
+        return {
+          id: `chart-customization-${item.id}`,
+          element: (
+            <div
+              className="chart-customization-item-wrapper"
+              css={css`
+                flex-shrink: 0;
+              `}
+            >
+              <FilterDivider
+                title={item.title}
+                description={item.description}
+                orientation={FilterBarOrientation.Horizontal}
+              />
+            </div>
+          ),
+        };
+      }
+      return {
         id: `chart-customization-${item.id}`,
         element: (
           <div
@@ -416,13 +561,19 @@ const FilterControls: FC<FilterControlsProps> = ({
               flex-shrink: 0;
             `}
           >
-            <GroupByFilterCard
-              customizationItem={item}
-              orientation="horizontal"
+            <FilterControl
+              filter={addDataMaskToCustomization(item, dataMaskSelected)}
+              dataMaskSelected={dataMaskSelected}
+              onFilterSelectionChange={(_, dataMask) =>
+                handleChartCustomizationChange(item, dataMask)
+              }
+              orientation={FilterBarOrientation.Horizontal}
+              overflow={false}
             />
           </div>
         ),
-      }));
+      };
+    });
 
     return [
       ...chartCustomizations,
@@ -435,9 +586,70 @@ const FilterControls: FC<FilterControlsProps> = ({
     renderer,
     rendererCrossFilter,
     selectedCrossFilters,
-    chartCustomizationItems,
+    customizationsInScope,
     theme,
+    handleChartCustomizationChange,
+    dataMaskSelected,
   ]);
+
+  const renderDropdownContent = useCallback(
+    (overflowedItems: DropdownItem[]) => {
+      // Which ids are overflowed comes from DropdownContainer's own fresh,
+      // synchronous partition of `items` (the argument it passes here), not
+      // from `overflowedIds` state — that state only updates one render later
+      // via onOverflowingStateChange, so using it here could show a filter
+      // that DropdownContainer's *own* main row, computed this same render,
+      // has already stopped excluding (duplicate chip).
+      const overflowedItemIds = new Set(overflowedItems.map(item => item.id));
+      const freshOverflowedFiltersInScope = filtersInScope.filter(({ id }) =>
+        overflowedItemIds.has(id),
+      );
+      const freshOverflowedCrossFilters = selectedCrossFilters.filter(
+        ({ emitterId, name }) => overflowedItemIds.has(`${name}${emitterId}`),
+      );
+      const freshOverflowedCustomizationsInScope = customizationsInScope.filter(
+        ({ id }) => overflowedItemIds.has(`chart-customization-${id}`),
+      );
+      return (
+        <>
+          <FiltersDropdownContent
+            overflowedCrossFilters={freshOverflowedCrossFilters}
+            filtersInScope={freshOverflowedFiltersInScope}
+            filtersOutOfScope={filtersOutOfScope}
+            overflowedCustomizationsInScope={
+              freshOverflowedCustomizationsInScope
+            }
+            renderer={renderer}
+            rendererCrossFilter={rendererCrossFilter}
+            customizationRenderer={customizationRenderer}
+            showCollapsePanel={showCollapsePanel}
+            // Out-of-scope collapsible panels inside opened dropdown content
+            forceRenderOutOfScope={hasRequiredFirst}
+          />
+          {showCustomizationCollapsePanel && (
+            <CustomizationsOutOfScopeCollapsible
+              customizationsOutOfScope={customizationsOutOfScope}
+              renderer={customizationRenderer}
+              forceRender={false}
+            />
+          )}
+        </>
+      );
+    },
+    [
+      filtersInScope,
+      selectedCrossFilters,
+      customizationsInScope,
+      filtersOutOfScope,
+      renderer,
+      rendererCrossFilter,
+      customizationRenderer,
+      showCollapsePanel,
+      hasRequiredFirst,
+      showCustomizationCollapsePanel,
+      customizationsOutOfScope,
+    ],
+  );
 
   const renderHorizontalContent = useCallback(
     () => (
@@ -468,28 +680,19 @@ const FilterControls: FC<FilterControlsProps> = ({
               : t(
                   'Applied filters: %s',
                   activeOverflowedFiltersInScope
-                    .map(filter => filter.name)
+                    .map(filter => getFilterDisplayName(filter))
                     .join(', '),
                 )
           }
           dropdownContent={
             overflowedFiltersInScope.length ||
             overflowedCrossFilters.length ||
-            (filtersOutOfScope.length && showCollapsePanel)
-              ? () => (
-                  <FiltersDropdownContent
-                    overflowedCrossFilters={overflowedCrossFilters}
-                    filtersInScope={overflowedFiltersInScope}
-                    filtersOutOfScope={filtersOutOfScope}
-                    renderer={renderer}
-                    rendererCrossFilter={rendererCrossFilter}
-                    showCollapsePanel={showCollapsePanel}
-                    forceRenderOutOfScope={hasRequiredFirst}
-                  />
-                )
+            overflowedCustomizationsInScope.length ||
+            (filtersOutOfScope.length && showCollapsePanel) ||
+            (customizationsOutOfScope.length && showCustomizationCollapsePanel)
+              ? renderDropdownContent
               : undefined
           }
-          forceRender={hasRequiredFirst}
           ref={popoverRef}
           onOverflowingStateChange={({ overflowed: nextOverflowedIds }) => {
             if (
@@ -510,11 +713,12 @@ const FilterControls: FC<FilterControlsProps> = ({
       activeOverflowedFiltersInScope,
       overflowedFiltersInScope,
       overflowedCrossFilters,
+      overflowedCustomizationsInScope,
       filtersOutOfScope,
       showCollapsePanel,
-      renderer,
-      rendererCrossFilter,
-      hasRequiredFirst,
+      customizationsOutOfScope,
+      showCustomizationCollapsePanel,
+      renderDropdownContent,
       overflowedIds,
     ],
   );
@@ -525,12 +729,19 @@ const FilterControls: FC<FilterControlsProps> = ({
       overflowedFiltersInScope.map(({ id }) => id),
     );
 
-    return filtersWithValues.map(
-      filter =>
-        filtersOutOfScopeIds.has(filter.id) ||
-        overflowedFiltersInScopeIds.has(filter.id),
-    );
-  }, [filtersOutOfScope, filtersWithValues, overflowedFiltersInScope]);
+    return filtersWithValues.map(filter => {
+      // Out-of-scope filters in vertical mode are in a Collapse panel, not overflowed
+      if (filtersOutOfScopeIds.has(filter.id)) {
+        return filterBarOrientation === FilterBarOrientation.Horizontal;
+      }
+      return overflowedFiltersInScopeIds.has(filter.id);
+    });
+  }, [
+    filtersOutOfScope,
+    filtersWithValues,
+    overflowedFiltersInScope,
+    filterBarOrientation,
+  ]);
 
   useEffect(() => {
     if (outlinedFilterId && overflowedIds.includes(outlinedFilterId)) {

@@ -19,8 +19,9 @@
 import { useMemo } from 'react';
 import { Icons, Tooltip } from '@superset-ui/core/components';
 import type { MenuItem } from '@superset-ui/core/components/Menu';
-import { t } from '@superset-ui/core';
-import { ThemeMode, ThemeAlgorithm } from '@apache-superset/core/ui';
+import { t } from '@apache-superset/core/translation';
+import { ThemeMode, ThemeAlgorithm } from '@apache-superset/core/theme';
+import { NAVBAR_MENU_POPUP_OFFSET } from 'src/features/home/commonMenuData';
 
 export interface ThemeSubMenuOption {
   key: ThemeMode;
@@ -35,6 +36,12 @@ export interface ThemeSubMenuProps {
   hasLocalOverride?: boolean;
   onClearLocalSettings?: () => void;
   allowOSPreference?: boolean;
+  /**
+   * False where the deployment has no dark theme to switch to. The menu then
+   * carries nothing but "Clear local theme", so a user holding a local theme
+   * still has a way back out of it.
+   */
+  allowModeSelection?: boolean;
 }
 
 export const useThemeMenuItems = ({
@@ -43,6 +50,7 @@ export const useThemeMenuItems = ({
   hasLocalOverride = false,
   onClearLocalSettings,
   allowOSPreference = true,
+  allowModeSelection = true,
 }: ThemeSubMenuProps): MenuItem => {
   const handleSelect = (mode: ThemeMode) => {
     setThemeMode(mode);
@@ -71,7 +79,7 @@ export const useThemeMenuItems = ({
     [hasLocalOverride, themeIconMap, themeMode],
   );
 
-  const themeOptions: MenuItem[] = [
+  const modeOptions: MenuItem[] = [
     {
       key: ThemeMode.DEFAULT,
       label: (
@@ -105,13 +113,16 @@ export const useThemeMenuItems = ({
       : []),
   ];
 
+  const themeOptions: MenuItem[] = allowModeSelection ? modeOptions : [];
+
   // Add clear settings option to theme options if there's a local theme active
   const themeGroupOptions = [...themeOptions];
   if (onClearLocalSettings && hasLocalOverride) {
-    themeGroupOptions.push({
-      type: 'divider' as const,
-      key: 'theme-divider',
-    });
+    if (themeGroupOptions.length)
+      themeGroupOptions.push({
+        type: 'divider' as const,
+        key: 'theme-divider',
+      });
     themeGroupOptions.push({
       key: 'clear-local',
       label: (
@@ -138,5 +149,6 @@ export const useThemeMenuItems = ({
     icon: <Icons.DownOutlined iconSize="xs" />,
     className: 'submenu-with-caret',
     children,
+    popupOffset: NAVBAR_MENU_POPUP_OFFSET,
   };
 };

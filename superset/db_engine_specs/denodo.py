@@ -20,7 +20,11 @@ from typing import Any, Optional
 
 from sqlalchemy.types import Date, DateTime
 
-from superset.db_engine_specs.base import BaseEngineSpec, BasicParametersMixin
+from superset.db_engine_specs.base import (
+    BaseEngineSpec,
+    BasicParametersMixin,
+    DatabaseCategory,
+)
 from superset.errors import SupersetErrorType
 
 
@@ -60,12 +64,44 @@ class DenodoEngineSpec(BaseEngineSpec, BasicParametersMixin):
     )
     encryption_parameters = {"sslmode": "require"}
 
+    metadata = {
+        "description": (
+            "Denodo is a data virtualization platform for logical data management."
+        ),
+        "logo": "denodo.png",
+        "homepage_url": "https://www.denodo.com/",
+        "categories": [DatabaseCategory.QUERY_ENGINES, DatabaseCategory.PROPRIETARY],
+        "pypi_packages": ["psycopg2"],
+        "connection_string": "denodo://{username}:{password}@{host}:{port}/{database}",
+        "default_port": 9996,
+        "parameters": {
+            "username": "Denodo username",
+            "password": "Denodo password",
+            "host": "Denodo VDP server hostname",
+            "port": "ODBC port (default 9996)",
+            "database": "Virtual database name",
+        },
+        "drivers": [
+            {
+                "name": "psycopg2",
+                "pypi_package": "psycopg2",
+                "connection_string": (
+                    "denodo://{username}:{password}@{host}:{port}/{database}"
+                ),
+                "is_recommended": True,
+                "notes": "Uses PostgreSQL wire protocol.",
+            },
+        ],
+    }
+
     _time_grain_expressions = {
         None: "{col}",
         "PT1M": "TRUNC({col},'MI')",
         "PT1H": "TRUNC({col},'HH')",
         "P1D": "TRUNC({col},'DDD')",
-        "P1W": "TRUNC({col},'W')",
+        # 'W' would align weeks to the weekday of the 1st of each month, so the
+        # last days of every month form a short week; 'IW' is always Monday
+        "P1W": "TRUNC({col},'IW')",
         "P1M": "TRUNC({col},'MONTH')",
         "P3M": "TRUNC({col},'Q')",
         "P1Y": "TRUNC({col},'YEAR')",
@@ -131,6 +167,11 @@ class DenodoEngineSpec(BaseEngineSpec, BasicParametersMixin):
 
     @classmethod
     def epoch_to_dttm(cls) -> str:
+        # GETTIMEFROMMILLIS expects milliseconds since the epoch
+        return "GETTIMEFROMMILLIS(({col}) * 1000)"
+
+    @classmethod
+    def epoch_ms_to_dttm(cls) -> str:
         return "GETTIMEFROMMILLIS({col})"
 
     @classmethod

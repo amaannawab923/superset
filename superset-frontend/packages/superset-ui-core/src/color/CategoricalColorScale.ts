@@ -94,11 +94,20 @@ class CategoricalColorScale extends ExtensibleFunction {
 
   /**
    * Increment the color range with analogous colors
+   *
+   * @param forceMinimumExpansion When true, expand at least once even if the
+   * ordinal domain is still shorter than the palette. Shared dashboard labels
+   * can resolve from the global map without entering the scale domain, so
+   * domain-based sizing alone would skip expansion while collision resolution
+   * still needs analogous colors.
    */
-  incrementColorRange() {
-    const multiple = Math.floor(
+  incrementColorRange(forceMinimumExpansion = false) {
+    const domainBasedMultiple = Math.floor(
       this.domain().length / this.originColors.length,
     );
+    const multiple = forceMinimumExpansion
+      ? Math.max(domainBasedMultiple, 1)
+      : domainBasedMultiple;
     // the domain has grown larger than the original range
     // increments the range with analogous colors
     if (multiple > this.multiple) {
@@ -144,13 +153,52 @@ class CategoricalColorScale extends ExtensibleFunction {
       if (isFeatureEnabled(FeatureFlag.UseAnalogousColors)) {
         this.incrementColorRange();
       }
-      if (
-        // feature flag to be deprecated (will become standard behaviour)
-        isFeatureEnabled(FeatureFlag.AvoidColorsCollision) &&
-        this.isColorUsed(color)
-      ) {
+
+      // colors owned by other labels are reserved: handing one of them to a
+      // brand new label would render two identical colors in this chart as
+      // soon as the owner label is resolved from the shared map or from a
+      // forced color, which happens after this call
+      const reservedColors = this.getReservedColors(cleanedValue);
+
+      if (this.isColorUsed(color) || reservedColors.has(color)) {
         // fallback to least used color
-        color = this.getNextAvailableColor(cleanedValue, color);
+        color = this.getNextAvailableColor(cleanedValue, color, reservedColors);
+      }
+    }
+
+    if (
+      source === LabelsColorMapSource.Dashboard &&
+      (forcedColor || isExistingLabel)
+    ) {
+      const colliding = [...this.chartLabelsColorMap.entries()].filter(
+        ([labelKey, c]) => c === color && labelKey !== cleanedValue,
+      );
+      if (
+        colliding.length > 0 &&
+        isFeatureEnabled(FeatureFlag.UseAnalogousColors)
+      ) {
+        this.incrementColorRange(true);
+      }
+      for (const [otherLabel] of colliding) {
+        if (
+          Object.prototype.hasOwnProperty.call(this.forcedColors, otherLabel)
+        ) {
+          continue;
+        }
+        const newColor = this.getNextAvailableColor(
+          otherLabel,
+          color,
+          this.getReservedColors(otherLabel),
+        );
+        this.chartLabelsColorMap.set(otherLabel, newColor);
+        if (sliceId) {
+          this.labelsColorMapInstance.addSlice(
+            otherLabel,
+            newColor,
+            sliceId,
+            appliedColorScheme,
+          );
+        }
       }
     }
 
@@ -170,6 +218,36 @@ class CategoricalColorScale extends ExtensibleFunction {
   }
 
   /**
+   * Colors that already belong to a label other than the given one, either
+   * because a custom label color forces them or because the shared dashboard
+   * color map assigned them. Such colors have an owner and are avoided, when
+   * possible, for a label that has no color yet.
+   *
+   * @param currentLabel the label a color is being resolved for
+   * @returns the set of colors owned by other labels
+   */
+  getReservedColors(currentLabel: string): Set<string> {
+    const reservedColors = new Set<string>();
+
+    Object.entries(this.forcedColors).forEach(([label, color]) => {
+      if (label !== currentLabel) {
+        reservedColors.add(color);
+      }
+    });
+
+    // outside of a dashboard there is no shared map to reserve colors from
+    if (this.labelsColorMapInstance.source === LabelsColorMapSource.Dashboard) {
+      this.labelsColorMapInstance.getColorMap().forEach((color, label) => {
+        if (label !== currentLabel) {
+          reservedColors.add(color);
+        }
+      });
+    }
+
+    return reservedColors;
+  }
+
+  /**
    * Verify if a color is used in this slice
    *
    * @param color
@@ -180,11 +258,7 @@ class CategoricalColorScale extends ExtensibleFunction {
   }
 
   /**
-   * Get the count of the color usage in this slice
-   *
-   * @param sliceId the ID of the current slice
-   * @param color the color to check
-   * @returns the count of the color usage in this slice
+   * Count labels mapped to this color in chartLabelsColorMap.
    */
   getColorUsageCount(color: string): number {
     return Array.from(this.chartLabelsColorMap.values()).filter(
@@ -198,9 +272,14 @@ class CategoricalColorScale extends ExtensibleFunction {
    *
    * @param currentLabel the current label
    * @param currentColor the current color
+   * @param reservedColors colors owned by other labels, avoided when possible
    * @returns the least used color that is not the current color
    */
-  getNextAvailableColor(currentLabel: string, currentColor: string): string {
+  getNextAvailableColor(
+    currentLabel: string,
+    currentColor: string,
+    reservedColors: Set<string> = new Set(),
+  ): string {
     // Precompute color usage counts for all colors
     const colorUsageCounts = new Map(
       this.colors.map(color => [color, this.getColorUsageCount(color)]),
@@ -239,10 +318,14 @@ class CategoricalColorScale extends ExtensibleFunction {
       return usageCount + adjacencyPenalty;
     };
 
-    // If there is any color that has never been used, prioritize it
-    const unusedColor = this.colors.find(
-      color => (colorUsageCounts.get(color) || 0) === 0,
-    );
+    // If there is any color that has never been used, prioritize it,
+    // preferring one that no other label owns
+    const isUnused = (color: string) =>
+      (colorUsageCounts.get(color) || 0) === 0;
+    const unusedColor =
+      this.colors.find(
+        color => isUnused(color) && !reservedColors.has(color),
+      ) ?? this.colors.find(isUnused);
     if (unusedColor) {
       return unusedColor;
     }
@@ -353,17 +436,24 @@ class CategoricalColorScale extends ExtensibleFunction {
   /**
    * Returns the current unknown value, which defaults to "implicit".
    */
-  unknown(): string | { name: 'implicit' };
+  unknown(): { name: 'implicit' };
 
   /**
    * Sets the output value of the scale for unknown input values and returns this scale.
    * The implicit value enables implicit domain construction. scaleImplicit can be used as a convenience to set the implicit value.
    *
+   * The signatures mirror d3's `ScaleOrdinal.unknown` so this class remains
+   * assignable to `ScaleOrdinal<{ toString(): string }, string>`.
+   *
    * @param value Unknown value to be used or scaleImplicit to set implicit scale generation.
    */
-  unknown(value: string | { name: 'implicit' }): this;
+  unknown<NewUnknown>(
+    value: NewUnknown,
+  ): NewUnknown extends { name: 'implicit' }
+    ? ScaleOrdinal<{ toString(): string }, string>
+    : ScaleOrdinal<{ toString(): string }, string, NewUnknown>;
 
-  unknown(value?: string | { name: 'implicit' }): unknown {
+  unknown(value?: unknown): unknown {
     if (typeof value === 'undefined') {
       return this.scale.unknown();
     }

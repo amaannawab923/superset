@@ -17,14 +17,14 @@
  * under the License.
  */
 import { createRef, useState } from 'react';
-import { styled, useTheme } from '@apache-superset/core/ui';
+import { styled, useTheme } from '@apache-superset/core/theme';
 import OlMap from 'ol/Map';
 import {
   CartodiagramPluginProps,
   CartodiagramPluginStylesProps,
 } from './types';
 
-import OlChartMap from './components/OlChartMap';
+import { OlChartMap } from './components/OlChartMap';
 
 import 'ol/ol.css';
 

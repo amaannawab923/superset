@@ -19,6 +19,7 @@
 import { Fragment, useMemo, useCallback, RefObject, createRef } from 'react';
 import { extendedDayjs } from '@superset-ui/core/utils/dates';
 import { useDispatch } from 'react-redux';
+import type { AppDispatch } from 'src/views/store';
 import ReactDiffViewer from 'react-diff-viewer-continued';
 import { useInView } from 'react-intersection-observer';
 import { Button, Modal } from '@superset-ui/core/components';
@@ -27,8 +28,8 @@ import {
   saveDashboardRequest,
   setOverrideConfirm,
 } from 'src/dashboard/actions/dashboardState';
-import { t } from '@superset-ui/core';
-import { styled } from '@apache-superset/core/ui';
+import { t } from '@apache-superset/core/translation';
+import { styled } from '@apache-superset/core/theme';
 import { SAVE_TYPE_OVERWRITE_CONFIRMED } from 'src/dashboard/util/constants';
 
 const STICKY_HEADER_TOP = 16;
@@ -91,7 +92,7 @@ type Props = {
 
 const OverrideConfirmModal = ({ overwriteConfirmMetadata }: Props) => {
   const [bottomRef, hasReviewed] = useInView({ triggerOnce: true });
-  const dispatch = useDispatch();
+  const dispatch = useDispatch<AppDispatch>();
   const onHide = useCallback(
     () => dispatch(setOverrideConfirm(undefined)),
     [dispatch],

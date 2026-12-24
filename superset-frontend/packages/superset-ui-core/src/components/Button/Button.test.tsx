@@ -16,30 +16,21 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { fireEvent, render } from '@superset-ui/core/spec';
-import { Button } from '.';
+/**
+ * Button itself now lives in `@apache-superset/core`, and its behaviour is
+ * tested there, next to the implementation. What stays here is the one test
+ * that cannot move: the gallery is built from `Button.stories`, and
+ * Storybook lives in this package. It covers the re-export below as well,
+ * which is the other thing this package still owns.
+ */
+import { render } from '@superset-ui/core/spec';
 import {
   ButtonGallery,
   SIZES as buttonSizes,
   STYLES as buttonStyles,
 } from './Button.stories';
 
-test('works with an onClick handler', () => {
-  const mockAction = jest.fn();
-  const { getByRole } = render(<Button onClick={mockAction} />);
-  fireEvent.click(getByRole('button'));
-  expect(mockAction).toHaveBeenCalled();
-});
-
-test('does not handle onClicks when disabled', () => {
-  const mockAction = jest.fn();
-  const { getByRole } = render(<Button onClick={mockAction} disabled />);
-  fireEvent.click(getByRole('button'));
-  expect(mockAction).toHaveBeenCalledTimes(0);
-});
-
-// test stories from the storybook!
-test('All the sorybook gallery variants mount', () => {
+test('All the storybook gallery variants mount', () => {
   const { getAllByRole } = render(<ButtonGallery />);
   const permutationCount =
     Object.values(buttonStyles.options).filter(o => o).length *

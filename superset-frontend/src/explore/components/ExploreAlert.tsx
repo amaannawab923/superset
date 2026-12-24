@@ -20,7 +20,7 @@
 import { forwardRef, RefObject, MouseEvent } from 'react';
 import { Button } from '@superset-ui/core/components';
 import { ErrorAlert } from 'src/components';
-import { styled } from '@apache-superset/core/ui';
+import { styled } from '@apache-superset/core/theme';
 
 interface ControlPanelAlertProps {
   title: string;
@@ -28,6 +28,7 @@ interface ControlPanelAlertProps {
   primaryButtonAction?: (e: MouseEvent) => void;
   secondaryButtonAction?: (e: MouseEvent) => void;
   primaryButtonText?: string;
+  primaryButtonLoading?: boolean;
   secondaryButtonText?: string;
   type: 'info' | 'warning' | 'error';
   className?: string;
@@ -47,11 +48,12 @@ export const ExploreAlert = forwardRef(
       primaryButtonAction,
       secondaryButtonAction,
       primaryButtonText,
+      primaryButtonLoading,
       secondaryButtonText,
       type = 'info',
       className = '',
     }: ControlPanelAlertProps,
-    ref: RefObject<HTMLDivElement>,
+    _ref: RefObject<HTMLDivElement>,
   ) => (
     <ErrorAlert
       errorType={title}
@@ -68,7 +70,11 @@ export const ExploreAlert = forwardRef(
               {secondaryButtonText}
             </Button>
           )}
-          <Button buttonStyle="secondary" onClick={primaryButtonAction}>
+          <Button
+            buttonStyle="secondary"
+            loading={primaryButtonLoading}
+            onClick={primaryButtonAction}
+          >
             {primaryButtonText}
           </Button>
         </ButtonContainer>

@@ -95,243 +95,240 @@ class FakeMessageChannel {
     const port2 = new FakeMessagePort();
     port1.otherPort = port2;
     port2.otherPort = port1;
-    this.port1 = port1;
-    this.port2 = port2;
+    // FakeMessagePort only implements the subset of MessagePort that
+    // Switchboard exercises; cast at the boundary so the fake satisfies
+    // the consumer signature without weakening the production type.
+    this.port1 = port1 as unknown as MessagePort;
+    this.port2 = port2 as unknown as MessagePort;
   }
 }
 
-describe('comms', () => {
-  let originalConsoleDebug: any = null;
-  let originalConsoleError: any = null;
+let originalConsoleDebug: any = null;
+let originalConsoleError: any = null;
 
-  beforeAll(() => {
-    Object.defineProperty(global, 'MessageChannel', {
-      value: FakeMessageChannel,
-    });
-    originalConsoleDebug = console.debug;
-    originalConsoleError = console.error;
+beforeAll(() => {
+  Object.defineProperty(global, 'MessageChannel', {
+    value: FakeMessageChannel,
   });
+  originalConsoleDebug = console.debug;
+  originalConsoleError = console.error;
+});
 
-  beforeEach(() => {
-    console.debug = jest.fn(); // silencio bruno
-    console.error = jest.fn();
+beforeEach(() => {
+  console.debug = jest.fn(); // silencio bruno
+  console.error = jest.fn();
+});
+
+afterEach(() => {
+  console.debug = originalConsoleDebug;
+  console.error = originalConsoleError;
+});
+
+test('comms constructs with defaults', () => {
+  const sb = new Switchboard({ port: new MessageChannel().port1 });
+  expect(sb).not.toBeNull();
+  expect(sb).toHaveProperty('name');
+  expect(sb).toHaveProperty('debugMode');
+});
+
+test('comms singleton', async () => {
+  SingletonSwitchboard.start();
+  expect(console.error).toHaveBeenCalledWith(
+    '[]',
+    'Switchboard not initialised',
+  );
+  SingletonSwitchboard.emit('someEvent', 42);
+  expect(console.error).toHaveBeenCalledWith(
+    '[]',
+    'Switchboard not initialised',
+  );
+  await expect(SingletonSwitchboard.get('failing')).rejects.toThrow(
+    'Switchboard not initialised',
+  );
+  SingletonSwitchboard.init({ port: new MessageChannel().port1 });
+  expect(SingletonSwitchboard).toHaveProperty('name');
+  expect(SingletonSwitchboard).toHaveProperty('debugMode');
+  SingletonSwitchboard.init({ port: new MessageChannel().port1 });
+  expect(console.error).toHaveBeenCalledWith(
+    '[switchboard]',
+    'already initialized',
+  );
+});
+
+test('comms emit triggers the method', async () => {
+  const channel = new MessageChannel();
+  const ours = new Switchboard({ port: channel.port1, name: 'ours' });
+  const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
+  const handler = jest.fn();
+
+  theirs.defineMethod('someEvent', handler);
+  theirs.start();
+
+  ours.emit('someEvent', 42);
+
+  expect(handler).toHaveBeenCalledWith(42);
+});
+
+test('comms emit handles a missing method', async () => {
+  const channel = new MessageChannel();
+  const ours = new Switchboard({ port: channel.port1, name: 'ours' });
+  const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
+  theirs.start();
+  channel.port2.onmessageerror = jest.fn();
+  ours.emit('fakemethod');
+  await new Promise(setImmediate);
+  expect(channel.port2.onmessageerror).not.toHaveBeenCalled();
+});
+
+test('comms get returns the value', async () => {
+  const channel = new MessageChannel();
+  const ours = new Switchboard({ port: channel.port1, name: 'ours' });
+  const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
+  theirs.defineMethod('theirMethod', ({ x }: { x: number }) =>
+    Promise.resolve(x + 42),
+  );
+  theirs.start();
+
+  const value = await ours.get('theirMethod', { x: 1 });
+
+  expect(value).toEqual(43);
+});
+
+test('comms get removes the listener after', async () => {
+  const channel = new MessageChannel();
+  const ours = new Switchboard({ port: channel.port1, name: 'ours' });
+  const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
+  theirs.defineMethod('theirMethod', () => Promise.resolve(420));
+  theirs.start();
+
+  expect((channel.port1 as FakeMessagePort).listeners).toHaveProperty(
+    'size',
+    1,
+  );
+  const promise = ours.get('theirMethod');
+  expect((channel.port1 as FakeMessagePort).listeners).toHaveProperty(
+    'size',
+    2,
+  );
+  await promise;
+  expect((channel.port1 as FakeMessagePort).listeners).toHaveProperty(
+    'size',
+    1,
+  );
+});
+
+test('comms get can handle one way concurrency', async () => {
+  const channel = new MessageChannel();
+  const ours = new Switchboard({ port: channel.port1, name: 'ours' });
+  const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
+  theirs.defineMethod('theirMethod', () => Promise.resolve(42));
+  theirs.defineMethod(
+    'theirMethod2',
+    () => new Promise(resolve => setImmediate(() => resolve(420))),
+  );
+  theirs.start();
+
+  const [value1, value2] = await Promise.all([
+    ours.get('theirMethod'),
+    ours.get('theirMethod2'),
+  ]);
+
+  expect(value1).toEqual(42);
+  expect(value2).toEqual(420);
+});
+
+test('comms get can handle two way concurrency', async () => {
+  const channel = new MessageChannel();
+  const ours = new Switchboard({ port: channel.port1, name: 'ours' });
+  const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
+  theirs.defineMethod('theirMethod', () => Promise.resolve(42));
+  ours.defineMethod(
+    'ourMethod',
+    () => new Promise(resolve => setImmediate(() => resolve(420))),
+  );
+  theirs.start();
+
+  const [value1, value2] = await Promise.all([
+    ours.get('theirMethod'),
+    theirs.get('ourMethod'),
+  ]);
+
+  expect(value1).toEqual(42);
+  expect(value2).toEqual(420);
+});
+
+test('comms get handles when the method is not defined', async () => {
+  const channel = new MessageChannel();
+  const ours = new Switchboard({ port: channel.port1, name: 'ours' });
+  const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
+  theirs.start();
+  await expect(ours.get('fakemethod')).rejects.toThrow(
+    '[theirs] Method "fakemethod" is not defined',
+  );
+});
+
+test('comms get handles when the method throws', async () => {
+  const channel = new MessageChannel();
+  const ours = new Switchboard({ port: channel.port1, name: 'ours' });
+  const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
+  theirs.defineMethod('failing', () => {
+    throw new Error('i dont feel like writing a clever message here');
   });
+  theirs.start();
 
-  afterEach(() => {
-    console.debug = originalConsoleDebug;
-    console.error = originalConsoleError;
+  console.error = jest.fn(); // will be restored by the afterEach
+  await expect(ours.get('failing')).rejects.toThrow(
+    '[theirs] Method "failing" threw an error',
+  );
+});
+
+test('comms get handles receiving an unexpected non-reply, non-error response', async () => {
+  const { port1, port2 } = new MessageChannel();
+  const ours = new Switchboard({ port: port1, name: 'ours' });
+  // This test is required for 100% coverage. But there's no way to set up these conditions
+  // within the switchboard interface, so we gotta hack together the ports directly.
+  port2.addEventListener('message', event => {
+    const { messageId } = event.data;
+    port1.dispatchEvent({ data: { messageId } } as MessageEvent);
   });
+  port2.start();
 
-  it('constructs with defaults', () => {
-    const sb = new Switchboard({ port: new MessageChannel().port1 });
-    expect(sb).not.toBeNull();
-    expect(sb).toHaveProperty('name');
-    expect(sb).toHaveProperty('debugMode');
+  await expect(ours.get('someMethod')).rejects.toThrow(
+    'Unexpected response message',
+  );
+});
+
+test('comms logs in debug mode', async () => {
+  const { port1, port2 } = new MessageChannel();
+  const ours = new Switchboard({
+    port: port1,
+    name: 'ours',
+    debug: true,
   });
-
-  it('singleton', async () => {
-    SingletonSwitchboard.start();
-    expect(console.error).toHaveBeenCalledWith(
-      '[]',
-      'Switchboard not initialised',
-    );
-    SingletonSwitchboard.emit('someEvent', 42);
-    expect(console.error).toHaveBeenCalledWith(
-      '[]',
-      'Switchboard not initialised',
-    );
-    await expect(SingletonSwitchboard.get('failing')).rejects.toThrow(
-      'Switchboard not initialised',
-    );
-    SingletonSwitchboard.init({ port: new MessageChannel().port1 });
-    expect(SingletonSwitchboard).toHaveProperty('name');
-    expect(SingletonSwitchboard).toHaveProperty('debugMode');
-    SingletonSwitchboard.init({ port: new MessageChannel().port1 });
-    expect(console.error).toHaveBeenCalledWith(
-      '[switchboard]',
-      'already initialized',
-    );
+  const theirs = new Switchboard({
+    port: port2,
+    name: 'theirs',
+    debug: true,
   });
+  theirs.defineMethod('blah', () => {});
+  theirs.start();
+  await ours.emit('blah');
+  expect(console.debug).toHaveBeenCalledTimes(1);
+  expect((console.debug as any).mock.calls[0][0]).toBe('[theirs]');
+});
 
-  describe('emit', () => {
-    it('triggers the method', async () => {
-      const channel = new MessageChannel();
-      const ours = new Switchboard({ port: channel.port1, name: 'ours' });
-      const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
-      const handler = jest.fn();
-
-      theirs.defineMethod('someEvent', handler);
-      theirs.start();
-
-      ours.emit('someEvent', 42);
-
-      expect(handler).toHaveBeenCalledWith(42);
-    });
-
-    it('handles a missing method', async () => {
-      const channel = new MessageChannel();
-      const ours = new Switchboard({ port: channel.port1, name: 'ours' });
-      const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
-      theirs.start();
-      channel.port2.onmessageerror = jest.fn();
-      ours.emit('fakemethod');
-      await new Promise(setImmediate);
-      expect(channel.port2.onmessageerror).not.toHaveBeenCalled();
-    });
+test('comms does not log outside debug mode', async () => {
+  const { port1, port2 } = new MessageChannel();
+  const ours = new Switchboard({
+    port: port1,
+    name: 'ours',
   });
-
-  describe('get', () => {
-    it('returns the value', async () => {
-      const channel = new MessageChannel();
-      const ours = new Switchboard({ port: channel.port1, name: 'ours' });
-      const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
-      theirs.defineMethod('theirMethod', ({ x }: { x: number }) =>
-        Promise.resolve(x + 42),
-      );
-      theirs.start();
-
-      const value = await ours.get('theirMethod', { x: 1 });
-
-      expect(value).toEqual(43);
-    });
-
-    it('removes the listener after', async () => {
-      const channel = new MessageChannel();
-      const ours = new Switchboard({ port: channel.port1, name: 'ours' });
-      const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
-      theirs.defineMethod('theirMethod', () => Promise.resolve(420));
-      theirs.start();
-
-      expect((channel.port1 as FakeMessagePort).listeners).toHaveProperty(
-        'size',
-        1,
-      );
-      const promise = ours.get('theirMethod');
-      expect((channel.port1 as FakeMessagePort).listeners).toHaveProperty(
-        'size',
-        2,
-      );
-      await promise;
-      expect((channel.port1 as FakeMessagePort).listeners).toHaveProperty(
-        'size',
-        1,
-      );
-    });
-
-    it('can handle one way concurrency', async () => {
-      const channel = new MessageChannel();
-      const ours = new Switchboard({ port: channel.port1, name: 'ours' });
-      const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
-      theirs.defineMethod('theirMethod', () => Promise.resolve(42));
-      theirs.defineMethod(
-        'theirMethod2',
-        () => new Promise(resolve => setImmediate(() => resolve(420))),
-      );
-      theirs.start();
-
-      const [value1, value2] = await Promise.all([
-        ours.get('theirMethod'),
-        ours.get('theirMethod2'),
-      ]);
-
-      expect(value1).toEqual(42);
-      expect(value2).toEqual(420);
-    });
-
-    it('can handle two way concurrency', async () => {
-      const channel = new MessageChannel();
-      const ours = new Switchboard({ port: channel.port1, name: 'ours' });
-      const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
-      theirs.defineMethod('theirMethod', () => Promise.resolve(42));
-      ours.defineMethod(
-        'ourMethod',
-        () => new Promise(resolve => setImmediate(() => resolve(420))),
-      );
-      theirs.start();
-
-      const [value1, value2] = await Promise.all([
-        ours.get('theirMethod'),
-        theirs.get('ourMethod'),
-      ]);
-
-      expect(value1).toEqual(42);
-      expect(value2).toEqual(420);
-    });
-
-    it('handles when the method is not defined', async () => {
-      const channel = new MessageChannel();
-      const ours = new Switchboard({ port: channel.port1, name: 'ours' });
-      const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
-      theirs.start();
-      await expect(ours.get('fakemethod')).rejects.toThrow(
-        '[theirs] Method "fakemethod" is not defined',
-      );
-    });
-
-    it('handles when the method throws', async () => {
-      const channel = new MessageChannel();
-      const ours = new Switchboard({ port: channel.port1, name: 'ours' });
-      const theirs = new Switchboard({ port: channel.port2, name: 'theirs' });
-      theirs.defineMethod('failing', () => {
-        throw new Error('i dont feel like writing a clever message here');
-      });
-      theirs.start();
-
-      console.error = jest.fn(); // will be restored by the afterEach
-      await expect(ours.get('failing')).rejects.toThrow(
-        '[theirs] Method "failing" threw an error',
-      );
-    });
-
-    it('handles receiving an unexpected non-reply, non-error response', async () => {
-      const { port1, port2 } = new MessageChannel();
-      const ours = new Switchboard({ port: port1, name: 'ours' });
-      // This test is required for 100% coverage. But there's no way to set up these conditions
-      // within the switchboard interface, so we gotta hack together the ports directly.
-      port2.addEventListener('message', event => {
-        const { messageId } = event.data;
-        port1.dispatchEvent({ data: { messageId } } as MessageEvent);
-      });
-      port2.start();
-
-      await expect(ours.get('someMethod')).rejects.toThrow(
-        'Unexpected response message',
-      );
-    });
+  const theirs = new Switchboard({
+    port: port2,
+    name: 'theirs',
   });
-
-  it('logs in debug mode', async () => {
-    const { port1, port2 } = new MessageChannel();
-    const ours = new Switchboard({
-      port: port1,
-      name: 'ours',
-      debug: true,
-    });
-    const theirs = new Switchboard({
-      port: port2,
-      name: 'theirs',
-      debug: true,
-    });
-    theirs.defineMethod('blah', () => {});
-    theirs.start();
-    await ours.emit('blah');
-    expect(console.debug).toHaveBeenCalledTimes(1);
-    expect((console.debug as any).mock.calls[0][0]).toBe('[theirs]');
-  });
-
-  it('does not log outside debug mode', async () => {
-    const { port1, port2 } = new MessageChannel();
-    const ours = new Switchboard({
-      port: port1,
-      name: 'ours',
-    });
-    const theirs = new Switchboard({
-      port: port2,
-      name: 'theirs',
-    });
-    theirs.defineMethod('blah', () => {});
-    theirs.start();
-    await ours.emit('blah');
-    expect(console.debug).toHaveBeenCalledTimes(0);
-  });
+  theirs.defineMethod('blah', () => {});
+  theirs.start();
+  await ours.emit('blah');
+  expect(console.debug).toHaveBeenCalledTimes(0);
 });

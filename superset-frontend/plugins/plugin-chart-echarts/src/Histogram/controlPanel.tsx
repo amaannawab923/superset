@@ -16,8 +16,13 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { t, validateInteger, validateNonEmpty } from '@superset-ui/core';
-import { GenericDataType } from '@apache-superset/core/api/core';
+import { t } from '@apache-superset/core/translation';
+import {
+  validateInteger,
+  validateNonEmpty,
+  withLabel,
+} from '@superset-ui/core';
+import { GenericDataType } from '@apache-superset/core/common';
 import {
   ControlPanelConfig,
   formatSelectOptionsForRange,
@@ -27,7 +32,11 @@ import {
   D3_FORMAT_DOCS,
   D3_NUMBER_FORMAT_DESCRIPTION_VALUES_TEXT,
 } from '@superset-ui/chart-controls';
-import { showLegendControl, showValueControl } from '../controls';
+import {
+  showLegendControl,
+  showSelectorLegendControl,
+  showValueControl,
+} from '../controls';
 
 const config: ControlPanelConfig = {
   controlPanelSections: [
@@ -65,7 +74,7 @@ const config: ControlPanelConfig = {
               default: 5,
               choices: formatSelectOptionsForRange(5, 20, 5),
               description: t('The number of bins for the histogram'),
-              validators: [validateInteger],
+              validators: [withLabel(validateInteger, t('Bins'))],
             },
           },
         ],
@@ -110,6 +119,7 @@ const config: ControlPanelConfig = {
         ['color_scheme'],
         [showValueControl],
         [showLegendControl],
+        [showSelectorLegendControl],
         [
           {
             name: 'x_axis_title',
@@ -157,6 +167,18 @@ const config: ControlPanelConfig = {
               default: 'SMART_NUMBER',
               choices: D3_FORMAT_OPTIONS,
               description: `${D3_FORMAT_DOCS} ${D3_NUMBER_FORMAT_DESCRIPTION_VALUES_TEXT}`,
+            },
+          },
+        ],
+        [
+          {
+            name: 'y_axis_log_scale',
+            config: {
+              type: 'CheckboxControl',
+              label: t('Y Axis Log Scale'),
+              renderTrigger: true,
+              default: false,
+              description: t('Use a logarithmic scale for the Y axis'),
             },
           },
         ],

@@ -16,30 +16,54 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { logging } from '@superset-ui/core';
-import type { commands as commandsType } from '@apache-superset/core';
+import { useSyncExternalStore } from 'react';
+import { logging } from '@apache-superset/core/utils';
+import { commands as commandsApi } from '@apache-superset/core';
 import { Disposable } from '../models';
+
+type Command = commandsApi.Command;
+
+const commandsMap: Map<string, Command> = new Map();
 
 const commandRegistry: Map<string, (...args: any[]) => any> = new Map();
 
-const registerCommand: typeof commandsType.registerCommand = (
-  command,
-  callback,
-  thisArg,
-) => {
-  if (commandRegistry.has(command)) {
+const syncListeners = new Set<() => void>();
+const subscribe = (listener: () => void) => {
+  syncListeners.add(listener);
+  return () => syncListeners.delete(listener);
+};
+let snapshot: Command[] = [];
+const notifyChanged = () => {
+  snapshot = Array.from(commandsMap.values());
+  syncListeners.forEach(l => l());
+};
+
+export const registerCommand: typeof commandsApi.registerCommand = (
+  command: Command,
+  callback: (...args: any[]) => any,
+  thisArg?: any,
+): Disposable => {
+  const { id } = command;
+
+  if (commandRegistry.has(id)) {
     logging.warn(
-      `Command "${command}" is already registered. Overwriting the existing command.`,
+      `Command "${id}" is already registered. Overwriting the existing command.`,
     );
   }
+
+  commandsMap.set(id, command);
   const boundCallback = thisArg ? callback.bind(thisArg) : callback;
-  commandRegistry.set(command, boundCallback);
+  commandRegistry.set(id, boundCallback);
+  notifyChanged();
+
   return new Disposable(() => {
-    commandRegistry.delete(command);
+    commandsMap.delete(id);
+    commandRegistry.delete(id);
+    notifyChanged();
   });
 };
 
-const executeCommand: typeof commandsType.executeCommand = async <T>(
+const executeCommand: typeof commandsApi.executeCommand = async <T>(
   command: string,
   ...args: any[]
 ): Promise<T> => {
@@ -50,15 +74,30 @@ const executeCommand: typeof commandsType.executeCommand = async <T>(
   return callback(...args) as T;
 };
 
-const getCommands: typeof commandsType.getCommands = filterInternal => {
-  const commands = Array.from(commandRegistry.keys());
-  return Promise.resolve(
-    filterInternal ? commands.filter(cmd => !cmd.startsWith('_')) : commands,
-  );
+const getCommands: typeof commandsApi.getCommands = (): Command[] =>
+  Array.from(commandsMap.values());
+
+const getCommand: typeof commandsApi.getCommand = (
+  id: string,
+): Command | undefined => commandsMap.get(id);
+
+export const resetContributions = (): void => {
+  commandsMap.clear();
+  commandRegistry.clear();
+  notifyChanged();
 };
 
-export const commands: typeof commandsType = {
+/** The registered commands, re-rendering the caller as they come and go. */
+export const useCommands = (): Command[] =>
+  useSyncExternalStore(
+    subscribe,
+    () => snapshot,
+    () => snapshot,
+  );
+
+export const commands: typeof commandsApi = {
   registerCommand,
   executeCommand,
   getCommands,
+  getCommand,
 };

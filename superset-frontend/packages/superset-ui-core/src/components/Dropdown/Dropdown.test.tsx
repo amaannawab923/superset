@@ -17,48 +17,77 @@
  * under the License.
  */
 
+import { createRef } from 'react';
 import { render, fireEvent, screen } from '@superset-ui/core/spec';
-import { NoAnimationDropdown } from '.';
+import { MenuDotsDropdown, NoAnimationDropdown } from '.';
 
 const props = {
   overlay: <div>Test Overlay</div>,
 };
-describe('NoAnimationDropdown', () => {
-  it('requires children', () => {
-    expect(() => {
-      // @ts-ignore need to test the error case
-      render(<NoAnimationDropdown {...props} />);
-    }).toThrow();
-  });
 
-  it('renders its children', () => {
-    render(
-      <NoAnimationDropdown {...props}>
-        <button type="button">Test Button</button>
-      </NoAnimationDropdown>,
-    );
-    expect(screen.getByText('Test Button')).toBeInTheDocument();
-  });
+test('MenuDotsDropdown renders a focusable, labeled button trigger', () => {
+  render(<MenuDotsDropdown {...props} />);
+  expect(screen.getByTestId('dropdown-trigger')).toEqual(
+    screen.getByRole('button', { name: 'Actions' }),
+  );
+});
 
-  it('calls onBlur when it loses focus', () => {
-    const onBlur = jest.fn();
-    render(
-      <NoAnimationDropdown {...props} onBlur={onBlur}>
-        <button type="button">Test Button</button>
-      </NoAnimationDropdown>,
-    );
-    fireEvent.blur(screen.getByText('Test Button'));
-    expect(onBlur).toHaveBeenCalled();
-  });
+test('MenuDotsDropdown forwards a ref to the trigger so callers can focus it programmatically', () => {
+  const ref = createRef<HTMLButtonElement>();
+  render(<MenuDotsDropdown {...props} ref={ref} />);
+  ref.current?.focus();
+  expect(screen.getByTestId('dropdown-trigger')).toHaveFocus();
+});
 
-  it('calls onKeyDown when a key is pressed', () => {
-    const onKeyDown = jest.fn();
-    render(
-      <NoAnimationDropdown {...props} onKeyDown={onKeyDown}>
-        <button type="button">Test Button</button>
-      </NoAnimationDropdown>,
-    );
-    fireEvent.keyDown(screen.getByText('Test Button'));
-    expect(onKeyDown).toHaveBeenCalled();
-  });
+test('MenuDotsDropdown opens the menu when activated with the keyboard', async () => {
+  // Callers (e.g. the SQL Lab tab menu) open the dropdown on click, since
+  // antd's default trigger is hover, which keyboard activation can't
+  // reach.
+  render(<MenuDotsDropdown {...props} trigger={['click']} />);
+  const trigger = screen.getByTestId('dropdown-trigger');
+  trigger.focus();
+  // A native <button> converts an Enter keypress into a click once
+  // activated, so we simulate that browser behavior directly since
+  // jsdom does not implement it for us.
+  fireEvent.keyDown(trigger, { key: 'Enter', code: 'Enter' });
+  fireEvent.click(trigger);
+  expect(await screen.findByText('Test Overlay')).toBeInTheDocument();
+});
+
+test('NoAnimationDropdown requires children', () => {
+  expect(() => {
+    // @ts-expect-error need to test the error case
+    render(<NoAnimationDropdown {...props} />);
+  }).toThrow();
+});
+
+test('NoAnimationDropdown renders its children', () => {
+  render(
+    <NoAnimationDropdown {...props}>
+      <button type="button">Test Button</button>
+    </NoAnimationDropdown>,
+  );
+  expect(screen.getByText('Test Button')).toBeInTheDocument();
+});
+
+test('NoAnimationDropdown calls onBlur when it loses focus', () => {
+  const onBlur = jest.fn();
+  render(
+    <NoAnimationDropdown {...props} onBlur={onBlur}>
+      <button type="button">Test Button</button>
+    </NoAnimationDropdown>,
+  );
+  fireEvent.blur(screen.getByText('Test Button'));
+  expect(onBlur).toHaveBeenCalled();
+});
+
+test('NoAnimationDropdown calls onKeyDown when a key is pressed', () => {
+  const onKeyDown = jest.fn();
+  render(
+    <NoAnimationDropdown {...props} onKeyDown={onKeyDown}>
+      <button type="button">Test Button</button>
+    </NoAnimationDropdown>,
+  );
+  fireEvent.keyDown(screen.getByText('Test Button'));
+  expect(onKeyDown).toHaveBeenCalled();
 });

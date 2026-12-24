@@ -37,9 +37,11 @@ def cidr_func(req: AdvancedDataTypeRequest) -> AdvancedDataTypeResponse:
         "display_value": "",
         "valid_filter_operators": [
             FilterStringOperators.EQUALS,
+            FilterStringOperators.NOT_EQUALS,
             FilterStringOperators.GREATER_THAN_OR_EQUAL,
             FilterStringOperators.GREATER_THAN,
             FilterStringOperators.IN,
+            FilterStringOperators.NOT_IN,
             FilterStringOperators.LESS_THAN,
             FilterStringOperators.LESS_THAN_OR_EQUAL,
         ],
@@ -66,9 +68,9 @@ def cidr_func(req: AdvancedDataTypeRequest) -> AdvancedDataTypeResponse:
         else:
             resp["display_value"] = ", ".join(
                 map(  # noqa: C417
-                    lambda x: f"{x['start']} - {x['end']}"
-                    if isinstance(x, dict)
-                    else str(x),
+                    lambda x: (
+                        f"{x['start']} - {x['end']}" if isinstance(x, dict) else str(x)
+                    ),
                     resp["values"],
                 )
             )
@@ -94,7 +96,10 @@ def cidr_translate_filter_func(  # noqa: C901
         elif operator == FilterOperator.NOT_IN:
             cond = ~(col.in_(single_values))
             for dictionary in dict_items:
-                cond = cond & (col > dictionary["end"]) & (col < dictionary["start"])
+                # Outside the range is a disjunction, mirroring NOT_EQUALS
+                # below: AND-ing the two bounds is unsatisfiable for
+                # start <= end and would match no rows at all.
+                cond = cond & ((col > dictionary["end"]) | (col < dictionary["start"]))
         return_expression = cond
     if len(values) == 1:
         value = values[0]

@@ -18,17 +18,26 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { t, SupersetClient } from '@superset-ui/core';
-import { css, useTheme, styled } from '@apache-superset/core/ui';
+import { t } from '@apache-superset/core/translation';
+import {
+  SupersetClient,
+  FeatureFlag,
+  isFeatureEnabled,
+} from '@superset-ui/core';
+import { css, useTheme, styled } from '@apache-superset/core/theme';
 import SubMenu, { SubMenuProps } from 'src/features/home/SubMenu';
 import { useToasts } from 'src/components/MessageToasts/withToasts';
-import { Descriptions } from 'src/components/Descriptions';
 import { UserWithPermissionsAndRoles } from 'src/types/bootstrapTypes';
 import {
   UserInfoEditModal,
   UserInfoResetPasswordModal,
 } from 'src/features/userInfo/UserInfoModal';
-import { Icons, Collapse } from '@superset-ui/core/components';
+import { Icons, Collapse, Descriptions } from '@superset-ui/core/components';
+import getBootstrapData from 'src/utils/getBootstrapData';
+import { ApiKeyList } from 'src/features/apiKeys/ApiKeyList';
+
+// Flask-AppBuilder's AUTH_DB, the only auth type with a local password
+const AUTH_DB = 1;
 
 const StyledHeader = styled.div`
   ${({ theme }) => css`
@@ -82,6 +91,7 @@ enum ModalType {
 
 export function UserInfo({ user }: { user: UserWithPermissionsAndRoles }) {
   const theme = useTheme();
+  const canResetPassword = getBootstrapData().common.conf.AUTH_TYPE === AUTH_DB;
   const [modalState, setModalState] = useState({
     resetPassword: false,
     edit: false,
@@ -92,10 +102,6 @@ export function UserInfo({ user }: { user: UserWithPermissionsAndRoles }) {
     setModalState(prev => ({ ...prev, [type]: false }));
   const { addDangerToast } = useToasts();
   const [userDetails, setUserDetails] = useState(user);
-
-  useEffect(() => {
-    getUserDetails();
-  }, []);
 
   const getUserDetails = useCallback(() => {
     SupersetClient.get({ endpoint: '/api/v1/me/' })
@@ -108,31 +114,15 @@ export function UserInfo({ user }: { user: UserWithPermissionsAndRoles }) {
         setUserDetails(transformedUser);
       })
       .catch(error => {
-        addDangerToast('Failed to fetch user info:', error);
+        addDangerToast(`${t('Failed to fetch user info')}:`, error);
       });
   }, [userDetails]);
 
+  useEffect(() => {
+    getUserDetails();
+  }, []);
+
   const SubMenuButtons: SubMenuProps['buttons'] = [
-    {
-      name: (
-        <>
-          <Icons.LockOutlined
-            iconColor={theme.colorPrimary}
-            iconSize="m"
-            css={css`
-              margin: auto ${theme.sizeUnit * 2}px auto 0;
-              vertical-align: text-top;
-            `}
-          />
-          {t('Reset my password')}
-        </>
-      ),
-      buttonStyle: 'secondary',
-      onClick: () => {
-        openModal(ModalType.ResetPassword);
-      },
-      'data-test': 'reset-password-button',
-    },
     {
       name: (
         <>
@@ -154,13 +144,45 @@ export function UserInfo({ user }: { user: UserWithPermissionsAndRoles }) {
     },
   ];
 
+  if (canResetPassword) {
+    SubMenuButtons.unshift({
+      name: (
+        <>
+          <Icons.LockOutlined
+            iconColor={theme.colorPrimary}
+            iconSize="m"
+            css={css`
+              margin: auto ${theme.sizeUnit * 2}px auto 0;
+              vertical-align: text-top;
+            `}
+          />
+          {t('Reset my password')}
+        </>
+      ),
+      buttonStyle: 'secondary',
+      onClick: () => {
+        openModal(ModalType.ResetPassword);
+      },
+      'data-test': 'reset-password-button',
+    });
+  }
+
   return (
     <StyledLayout>
-      <StyledHeader>Your user information</StyledHeader>
+      <StyledHeader>{t('Your user information')}</StyledHeader>
       <DescriptionsContainer>
-        <Collapse defaultActiveKey={['userInfo', 'personalInfo']} ghost>
+        <Collapse
+          defaultActiveKey={[
+            'userInfo',
+            'personalInfo',
+            ...(isFeatureEnabled(FeatureFlag.FabApiKeyEnabled)
+              ? ['apiKeys']
+              : []),
+          ]}
+          ghost
+        >
           <Collapse.Panel
-            header={<DescriptionTitle>User info</DescriptionTitle>}
+            header={<DescriptionTitle>{t('User info')}</DescriptionTitle>}
             key="userInfo"
           >
             <Descriptions
@@ -169,22 +191,25 @@ export function UserInfo({ user }: { user: UserWithPermissionsAndRoles }) {
               column={1}
               labelStyle={{ width: '120px' }}
             >
-              <Descriptions.Item label="User Name">
+              <Descriptions.Item label={t('User Name')}>
                 {user.username}
               </Descriptions.Item>
-              <Descriptions.Item label="Is Active?">
-                {user.isActive ? 'Yes' : 'No'}
+              <Descriptions.Item label={t('Is Active?')}>
+                {user.isActive ? t('Yes') : t('No')}
               </Descriptions.Item>
-              <Descriptions.Item label="Role">
-                {user.roles ? Object.keys(user.roles).join(', ') : 'None'}
+              <Descriptions.Item label={t('Roles')}>
+                {user.roles ? Object.keys(user.roles).join(', ') : t('None')}
               </Descriptions.Item>
-              <Descriptions.Item label="Login count">
+              <Descriptions.Item label={t('Groups')}>
+                {user.groups.length ? user.groups.join(', ') : t('None')}
+              </Descriptions.Item>
+              <Descriptions.Item label={t('Login count')}>
                 {user.loginCount}
               </Descriptions.Item>
             </Descriptions>
           </Collapse.Panel>
           <Collapse.Panel
-            header={<DescriptionTitle>Personal info</DescriptionTitle>}
+            header={<DescriptionTitle>{t('Personal info')}</DescriptionTitle>}
             key="personalInfo"
           >
             <Descriptions
@@ -193,18 +218,28 @@ export function UserInfo({ user }: { user: UserWithPermissionsAndRoles }) {
               column={1}
               labelStyle={{ width: '120px' }}
             >
-              <Descriptions.Item label="First Name">
+              <Descriptions.Item label={t('First Name')}>
                 {userDetails.firstName}
               </Descriptions.Item>
-              <Descriptions.Item label="Last Name">
+              <Descriptions.Item label={t('Last Name')}>
                 {userDetails.lastName}
               </Descriptions.Item>
-              <Descriptions.Item label="Email">{user.email}</Descriptions.Item>
+              <Descriptions.Item label={t('Email')}>
+                {user.email}
+              </Descriptions.Item>
             </Descriptions>
           </Collapse.Panel>
+          {isFeatureEnabled(FeatureFlag.FabApiKeyEnabled) && (
+            <Collapse.Panel
+              header={<DescriptionTitle>{t('API Keys')}</DescriptionTitle>}
+              key="apiKeys"
+            >
+              <ApiKeyList />
+            </Collapse.Panel>
+          )}
         </Collapse>
       </DescriptionsContainer>
-      {modalState.resetPassword && (
+      {canResetPassword && modalState.resetPassword && (
         <UserInfoResetPasswordModal
           onHide={() => closeModal(ModalType.ResetPassword)}
           show={modalState.resetPassword}

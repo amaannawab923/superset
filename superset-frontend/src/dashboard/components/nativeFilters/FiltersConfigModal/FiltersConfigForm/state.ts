@@ -18,7 +18,8 @@
  */
 import { useEffect, useState } from 'react';
 import type { FormInstance } from '@superset-ui/core/components';
-import { Filter, t } from '@superset-ui/core';
+import { t } from '@apache-superset/core/translation';
+import { ChartCustomization, Filter } from '@superset-ui/core';
 import { NativeFiltersForm, NativeFiltersFormItem } from '../types';
 import { setNativeFilterFieldValues, useForceUpdate } from './utils';
 
@@ -51,6 +52,8 @@ export const useBackendFormUpdate = (
 export const useDefaultValue = (
   formFilter?: NativeFiltersFormItem,
   filterToEdit?: Filter,
+  customizationToEdit?: ChartCustomization,
+  requiredByLimits = false,
 ): [boolean, boolean, string, Function] => {
   const enableEmptyFilter = !!formFilter?.controlValues?.enableEmptyFilter;
   const defaultToFirstItem = !!formFilter?.controlValues?.defaultToFirstItem;
@@ -62,7 +65,7 @@ export const useDefaultValue = (
   const setHasDefaultValue = (value = false) => {
     const required = enableEmptyFilter && !defaultToFirstItem;
     setIsRequired(required);
-    setHasPartialDefaultValue(required ? true : value);
+    setHasPartialDefaultValue(required || requiredByLimits ? true : value);
   };
 
   useEffect(() => {
@@ -71,16 +74,15 @@ export const useDefaultValue = (
         ? false
         : !!formFilter?.defaultDataMask?.filterState?.value,
     );
-    // TODO: this logic should be unhardcoded
-  }, [defaultToFirstItem, enableEmptyFilter]);
+  }, [defaultToFirstItem, enableEmptyFilter, requiredByLimits]);
 
   useEffect(() => {
-    setHasDefaultValue(
-      defaultToFirstItem
-        ? false
-        : !!filterToEdit?.defaultDataMask?.filterState?.value,
-    );
-  }, []);
+    const defaultValue =
+      filterToEdit?.defaultDataMask?.filterState?.value ||
+      customizationToEdit?.defaultDataMask?.filterState?.value;
+
+    setHasDefaultValue(defaultToFirstItem ? false : !!defaultValue);
+  }, [filterToEdit, customizationToEdit, defaultToFirstItem, requiredByLimits]);
 
   useEffect(() => {
     let tooltip = '';

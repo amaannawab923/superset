@@ -22,10 +22,6 @@ import {
   getSequentialSchemeRegistry,
 } from '@superset-ui/core';
 
-describe('SequentialSchemeRegistry', () => {
-  it('has default value out-of-the-box', () => {
-    expect(getSequentialSchemeRegistry().get()).toBeInstanceOf(
-      SequentialScheme,
-    );
-  });
+test('SequentialSchemeRegistry has default value out-of-the-box', () => {
+  expect(getSequentialSchemeRegistry().get()).toBeInstanceOf(SequentialScheme);
 });

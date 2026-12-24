@@ -16,77 +16,120 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
+import {
+  FeatureFlag,
+  getClientErrorObject,
+  isFeatureEnabled,
+} from '@superset-ui/core';
 // eslint-disable-next-line no-restricted-syntax
 import * as supersetCore from '@apache-superset/core';
-import { FeatureFlag, isFeatureEnabled, logging } from '@superset-ui/core';
+import { t } from '@apache-superset/core/translation';
 import {
   authentication,
+  canvas,
+  charts,
+  chat,
   core,
   commands,
-  environment,
+  dashboard,
+  deferredWrites,
+  editors,
   extensions,
+  menus,
+  navigation,
+  useNavigationTracker,
   sqlLab,
+  theme,
+  views,
+  window as windowNamespace,
 } from 'src/core';
-import { useSelector } from 'react-redux';
+import { useSelector, useDispatch } from 'react-redux';
 import { RootState } from 'src/views/store';
-import { useExtensionsContext } from './ExtensionsContext';
-import ExtensionsManager from './ExtensionsManager';
+import { addWarningToast } from 'src/components/MessageToasts/actions';
+import ExtensionsLoader from './ExtensionsLoader';
+import 'src/extensions/Namespaces';
 
-declare global {
-  interface Window {
-    superset: {
-      authentication: typeof authentication;
-      core: typeof core;
-      commands: typeof commands;
-      environment: typeof environment;
-      extensions: typeof extensions;
-      sqlLab: typeof sqlLab;
-    };
-  }
-}
+const ExtensionsStartup: React.FC<{ children?: React.ReactNode }> = ({
+  children,
+}) => {
+  useNavigationTracker();
 
-const ExtensionsStartup = () => {
-  // Initialize the extensions context before initializing extensions
-  // This is a prerequisite for the ExtensionsManager to work correctly
-  useExtensionsContext();
-
-  const [initialized, setInitialized] = useState(false);
-
+  const dispatch = useDispatch();
   const userId = useSelector<RootState, number | undefined>(
     ({ user }) => user.userId,
   );
 
   useEffect(() => {
-    // Skip initialization if already initialized or if user is not logged in
-    if (initialized || !userId) {
-      return;
-    }
+    if (userId == null) return;
 
-    // Provide the implementations for @apache-superset/core
+    // Provide the implementations for @apache-superset/core.
+    // Namespaces are listed explicitly — do not spread the core package here,
+    // as that would leak un-contracted symbols onto window.superset.
     window.superset = {
       ...supersetCore,
       authentication,
+      canvas,
+      charts,
+      chat,
       core,
       commands,
-      environment,
+      dashboard,
+      deferredWrites,
+      editors,
       extensions,
+      menus,
+      navigation,
       sqlLab,
+      theme,
+      views,
+      window: windowNamespace,
     };
 
-    // Initialize extensions
+    // Load extensions without blocking the initial render (see #40915);
+    // surface any load failure as a warning toast instead of failing silently.
+    // ExtensionsLoader already logs the details of each failure, so only the
+    // user-facing toast is raised here.
     if (isFeatureEnabled(FeatureFlag.EnableExtensions)) {
-      try {
-        ExtensionsManager.getInstance().initializeExtensions();
-        logging.info('Extensions initialized successfully.');
-      } catch (error) {
-        logging.error('Error setting up extensions:', error);
-      }
+      ExtensionsLoader.getInstance()
+        .initializeExtensions()
+        .then(failed => {
+          if (failed.length > 0) {
+            dispatch(
+              addWarningToast(
+                t('Some extensions failed to load: %s', failed.join(', ')),
+              ),
+            );
+          }
+        })
+        .catch(async (error: unknown) => {
+          if (
+            error instanceof Response &&
+            (error.status === 403 || error.status === 404)
+          ) {
+            return;
+          }
+          // A failed list fetch rejects with a Response-like object whose
+          // String() form is just "[object Response]"; pull the actual
+          // message/status out of it so the toast says what went wrong.
+          const { error: detail, message } = await getClientErrorObject(
+            error as Parameters<typeof getClientErrorObject>[0],
+          );
+          dispatch(
+            addWarningToast(
+              t(
+                'Extensions failed to load: %s',
+                detail || message || String(error),
+              ),
+            ),
+          );
+        });
     }
-    setInitialized(true);
-  }, [initialized, userId]);
+    // dispatch is stable; intentionally only re-run when the user changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
 
-  return null;
+  return <>{children}</>;
 };
 
 export default ExtensionsStartup;

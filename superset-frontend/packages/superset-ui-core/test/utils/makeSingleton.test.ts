@@ -19,41 +19,37 @@
 
 import { makeSingleton } from '@superset-ui/core';
 
-describe('makeSingleton()', () => {
-  class Dog {
-    name: string;
+class Dog {
+  name: string;
 
-    isSitting?: boolean;
+  isSitting?: boolean;
 
-    constructor(name?: string) {
-      this.name = name || 'Pluto';
-    }
-
-    sit() {
-      this.isSitting = true;
-    }
+  constructor(name?: string) {
+    this.name = name || 'Pluto';
   }
-  describe('makeSingleton(BaseClass)', () => {
-    const getInstance = makeSingleton(Dog);
 
-    it('returns a function for getting singleton instance of a given base class', () => {
-      expect(typeof getInstance).toBe('function');
-      expect(getInstance()).toBeInstanceOf(Dog);
-    });
-    it('returned function returns same instance across all calls', () => {
-      expect(getInstance()).toBe(getInstance());
-    });
-  });
-  describe('makeSingleton(BaseClass, ...args)', () => {
-    const getInstance = makeSingleton(Dog, 'Doug');
+  sit() {
+    this.isSitting = true;
+  }
+}
 
-    it('returns a function for getting singleton instance of a given base class constructed with the given arguments', () => {
-      expect(typeof getInstance).toBe('function');
-      expect(getInstance()).toBeInstanceOf(Dog);
-      expect(getInstance().name).toBe('Doug');
-    });
-    it('returned function returns same instance across all calls', () => {
-      expect(getInstance()).toBe(getInstance());
-    });
-  });
+const getPluto = makeSingleton(Dog);
+
+test('makeSingleton() makeSingleton(BaseClass) returns a function for getting singleton instance of a given base class', () => {
+  expect(typeof getPluto).toBe('function');
+  expect(getPluto()).toBeInstanceOf(Dog);
+});
+test('makeSingleton() makeSingleton(BaseClass) returned function returns same instance across all calls', () => {
+  expect(getPluto()).toBe(getPluto());
+});
+
+const getDoug = makeSingleton(Dog, 'Doug');
+
+test('makeSingleton() makeSingleton(BaseClass, ...args) returns a function for getting singleton instance of a given base class constructed with the given arguments', () => {
+  expect(typeof getDoug).toBe('function');
+  expect(getDoug()).toBeInstanceOf(Dog);
+  expect(getDoug().name).toBe('Doug');
+});
+test('makeSingleton() makeSingleton(BaseClass, ...args) returned function returns same instance across all calls', () => {
+  expect(getDoug()).toBe(getDoug());
 });

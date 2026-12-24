@@ -24,8 +24,8 @@ import {
   ComparisonType,
   VizType,
 } from '@superset-ui/core';
-import { supersetTheme } from '@apache-superset/core/ui';
-import { GenericDataType } from '@apache-superset/core/api/core';
+import { supersetTheme } from '@apache-superset/core/theme';
+import { GenericDataType } from '@apache-superset/core/common';
 import { TableChartProps, TableChartFormData } from '../src/types';
 
 const basicFormData: TableChartFormData = {
@@ -75,8 +75,10 @@ const basicQueryResult: ChartDataResponseResult = {
   cache_key: null,
   cached_dttm: null,
   cache_timeout: null,
+  queried_dttm: null,
   data: [],
   colnames: [],
+  collabels: [],
   coltypes: [],
   error: null,
   is_cached: false,
@@ -98,6 +100,7 @@ const basic: TableChartProps = {
     {
       ...basicQueryResult,
       colnames: ['__timestamp', 'name', 'sum__num', 'abc.com'],
+      collabels: ['Timestamp', 'Name', 'Sum of Num', 'ABC'],
       coltypes: [
         GenericDataType.Temporal,
         GenericDataType.String,
@@ -167,6 +170,7 @@ const advanced: TableChartProps = {
     {
       ...basicQueryResult,
       colnames: ['name', 'sum__num', '%pct_nice'],
+      collabels: ['Name', 'Sum of Num', '% Pct Nice'],
       coltypes: [
         GenericDataType.String,
         GenericDataType.Numeric,
@@ -220,6 +224,7 @@ const comparison: TableChartProps = {
         },
       ],
       colnames: ['metric_1', 'metric_2', 'percent_metric_1', 'date'],
+      collabels: ['Metric 1', 'Metric 2', 'Percent Metric 1', 'Date'],
       coltypes: [
         GenericDataType.Numeric,
         GenericDataType.Numeric,
@@ -302,6 +307,81 @@ const comparisonWithConfig: TableChartProps = {
   emitCrossFilters: false,
 };
 
+/**
+ * Time comparison data with multiple metrics and some columns hidden.
+ * Used to test that group headers align correctly when filtering columns.
+ * Reproduces issue #37074.
+ */
+const comparisonWithHiddenColumns: TableChartProps = {
+  ...comparison,
+  height: 400,
+  width: 600,
+  rawFormData: {
+    ...comparison.rawFormData,
+    table_timestamp_format: 'smart_date',
+    metrics: ['metric_1', 'metric_2'],
+    percent_metrics: [],
+    column_config: {
+      // Hide Main and # columns for metric_1, only show △ and %
+      'Main metric_1': { visible: false },
+      '# metric_1': { visible: false },
+      '△ metric_1': { d3NumberFormat: '.0f' },
+      '% metric_1': { d3NumberFormat: '.2%' },
+      // Show all columns for metric_2
+      'Main metric_2': { d3NumberFormat: '.0f' },
+      '# metric_2': { d3NumberFormat: '.0f' },
+      '△ metric_2': { d3NumberFormat: '.0f' },
+      '% metric_2': { d3NumberFormat: '.2%' },
+    },
+    time_compare: ['1 year ago'],
+    comparison_color_enabled: true,
+    comparison_type: ComparisonType.Values,
+  },
+  datasource: {
+    ...comparison.datasource,
+    columnFormats: {},
+    currencyFormats: {},
+    verboseMap: { metric_1: 'Metric 1', metric_2: 'Metric 2' },
+  },
+  queriesData: [
+    {
+      ...basicQueryResult,
+      data: [
+        {
+          metric_1: 100,
+          'metric_1__1 year ago': 80,
+          metric_2: 200,
+          'metric_2__1 year ago': 150,
+        },
+      ],
+      colnames: [
+        'metric_1',
+        'metric_1__1 year ago',
+        'metric_2',
+        'metric_2__1 year ago',
+      ],
+      coltypes: [
+        GenericDataType.Numeric,
+        GenericDataType.Numeric,
+        GenericDataType.Numeric,
+        GenericDataType.Numeric,
+      ],
+    },
+    {
+      ...basicQueryResult,
+      data: [{ rowcount: 1 }],
+    },
+  ],
+  filterState: { filters: {} },
+  ownState: {},
+  hooks: {
+    onAddFilter: jest.fn(),
+    setDataMask: jest.fn(),
+    onContextMenu: jest.fn(),
+  },
+  emitCrossFilters: false,
+};
+
 const raw = {
   ...advanced,
   rawFormData: {
@@ -355,6 +435,7 @@ const bigint = {
     {
       ...basicQueryResult,
       colnames: ['name', 'id'],
+      collabels: ['Name', 'ID'],
       coltypes: [GenericDataType.String, GenericDataType.Numeric],
       data: [
         {
@@ -370,13 +451,41 @@ const bigint = {
   ],
 };
 
+const nameAndBoolean: TableChartProps = {
+  ...new ChartProps(basicChartProps),
+  queriesData: [
+    {
+      ...basicQueryResult,
+      colnames: ['name', 'is_adult'],
+      collabels: ['Name', 'Is Adult'],
+      coltypes: [GenericDataType.String, GenericDataType.Boolean],
+      data: [
+        {
+          name: 'Alice',
+          is_adult: true,
+        },
+        {
+          name: 'Bob',
+          is_adult: false,
+        },
+        {
+          name: 'Carl',
+          is_adult: null,
+        },
+      ],
+    },
+  ],
+};
+
 export default {
   basic,
   advanced,
   advancedWithCurrency,
   comparison,
   comparisonWithConfig,
+  comparisonWithHiddenColumns,
   empty,
   raw,
   bigint,
+  nameAndBoolean,
 };

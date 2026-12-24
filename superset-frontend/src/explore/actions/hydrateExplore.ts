@@ -16,7 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { ControlStateMapping } from '@superset-ui/chart-controls';
+import {
+  ControlStateMapping,
+  getDatasetDefaultTimeFilter,
+} from '@superset-ui/chart-controls';
 
 import {
   ChartState,
@@ -24,14 +27,19 @@ import {
   ExplorePageState,
 } from 'src/explore/types';
 import { getChartKey } from 'src/explore/exploreUtils';
-import { getControlsState } from 'src/explore/store';
+import { getControlsState, handleDeprecatedControls } from 'src/explore/store';
 import { Dispatch } from 'redux';
 import {
   Currency,
+  DatasourceType,
+  DataMaskStateWithId,
+  JsonObject,
   ensureIsArray,
+  FeatureFlag,
   getCategoricalSchemeRegistry,
   getColumnLabel,
   getSequentialSchemeRegistry,
+  isFeatureEnabled,
   NO_TIME_RANGE,
   QueryFormColumn,
   VizType,
@@ -44,6 +52,16 @@ import { getDatasourceUid } from 'src/utils/getDatasourceUid';
 import { getUrlParam } from 'src/utils/urlUtils';
 import { URL_PARAMS } from 'src/constants';
 import { findPermission } from 'src/utils/findPermission';
+import getBootstrapData from 'src/utils/getBootstrapData';
+import { nanoid } from 'nanoid';
+import cloneDeep from 'lodash-es/cloneDeep';
+import { hydrateChartNormalization } from 'src/features/versionHistory/reducer';
+import { automaticNormalizationTransitions } from 'src/features/versionHistory/normalization';
+import {
+  exploreDashboardId,
+  exploreLimitsState,
+  exploreLimitsOn,
+} from './timeRangeLimitsActions';
 
 enum ColorSchemeType {
   CATEGORICAL = 'CATEGORICAL',
@@ -51,6 +69,27 @@ enum ColorSchemeType {
 }
 
 export const HYDRATE_EXPLORE = 'HYDRATE_EXPLORE';
+
+function isNeutralNewChartEntry([key, value]: [string, unknown]): boolean {
+  if (key === 'datasource' || key === 'viz_type') return true;
+  if (key === 'adhoc_filters') return Array.isArray(value) && !value.length;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (key === 'applied_time_extras') return Object.keys(value).length === 0;
+  if (key !== 'url_params') return false;
+  // Navigation identities cannot carry field selections; reject other URL state.
+  return Object.entries(value).every(
+    ([param, identity]) =>
+      [
+        'datasource_id',
+        'datasource_type',
+        'viz_type',
+        'slice_id',
+        'form_data_key',
+        'dashboard_id',
+      ].includes(param) && typeof identity === 'string',
+  );
+}
+
 export const hydrateExplore =
   ({
     form_data,
@@ -58,7 +97,13 @@ export const hydrateExplore =
     dataset,
     metadata,
     saveAction = null,
-  }: ExplorePageInitialData) =>
+    dataMask,
+    chartStates,
+    time_range_limits: limitsPayload,
+  }: ExplorePageInitialData & {
+    dataMask?: DataMaskStateWithId;
+    chartStates?: Record<number, JsonObject>;
+  }) =>
   (dispatch: Dispatch, getState: () => ExplorePageState) => {
     const { user, datasources, charts, sliceEntities, common, explore } =
       getState();
@@ -68,14 +113,38 @@ export const hydrateExplore =
     const fallbackSlice = sliceId ? sliceEntities?.slices?.[sliceId] : null;
     const initialSlice = slice ?? fallbackSlice;
     const initialFormData = form_data ?? initialSlice?.form_data;
+    const persistedFormData = cloneDeep(initialSlice?.form_data ?? {});
+    const preHydrationFormData = cloneDeep(initialFormData ?? {});
+    const isCachedFormData = getUrlParam(URL_PARAMS.formDataKey) !== null;
+    const [primarySliceNameSource, fallbackSliceNameSource] = isCachedFormData
+      ? [initialFormData, initialSlice]
+      : [initialSlice, initialFormData];
+    const initialSliceName =
+      primarySliceNameSource?.slice_name ?? fallbackSliceNameSource?.slice_name;
+    const isNewChart = !initialSlice && !sliceId;
+    // Only identities and empty filter containers are free of selections.
+    // Stamp before defaults, controls and chart query snapshots are constructed.
+    // The replaced state's stash is discarded by HYDRATE_EXPLORE, so it is ignored.
+    if (
+      isNewChart &&
+      dataset.type === DatasourceType.SemanticView &&
+      dataset.semantic_selection_version &&
+      Object.entries(initialFormData).every(isNeutralNewChartEntry)
+    ) {
+      initialFormData.semantic_selection_version =
+        dataset.semantic_selection_version;
+    }
     if (!initialFormData.viz_type) {
       const defaultVizType = common?.conf.DEFAULT_VIZ_TYPE || VizType.Table;
       initialFormData.viz_type =
         getUrlParam(URL_PARAMS.vizType) || defaultVizType;
     }
+    const initialTimeRange =
+      (isNewChart && getDatasetDefaultTimeFilter(dataset)) ||
+      common?.conf?.DEFAULT_TIME_FILTER ||
+      NO_TIME_RANGE;
     if (!initialFormData.time_range) {
-      initialFormData.time_range =
-        common?.conf?.DEFAULT_TIME_FILTER || NO_TIME_RANGE;
+      initialFormData.time_range = initialTimeRange;
     }
     if (
       initialFormData.include_time &&
@@ -106,6 +175,12 @@ export const hydrateExplore =
           metric.currency!,
         ]),
     );
+
+    // Normalize deprecated controls (e.g., migrate old per-axis matrixify
+    // flags to matrixify_enable) before form_data is stored in Redux state.
+    // getControlsState also calls this on its own copy, but state.form_data
+    // must reflect the same migration so the two stay consistent.
+    handleDeprecatedControls(initialFormData);
 
     const initialExploreState = {
       form_data: initialFormData,
@@ -142,13 +217,35 @@ export const hydrateExplore =
     if (colorSchemeKey) verifyColorScheme(ColorSchemeType.CATEGORICAL);
     if (linearColorSchemeKey) verifyColorScheme(ColorSchemeType.SEQUENTIAL);
 
+    const granularExport = isFeatureEnabled(FeatureFlag.GranularExportControls);
+    const userSubjects = getBootstrapData()?.common?.user_subjects ?? [];
+    const timeRangeLimits = exploreLimitsState(
+      limitsPayload,
+      initialDatasource.id ?? null,
+    );
+    const limitsOn = exploreLimitsOn(
+      timeRangeLimits,
+      exploreDashboardId(initialFormData),
+    );
+
     const exploreState = {
       // note this will add `form_data` to state,
       // which will be manipulable by future reducers.
       can_add: findPermission('can_write', 'Chart', user?.roles),
-      can_download: findPermission('can_csv', 'Superset', user?.roles),
-      can_overwrite: ensureIsArray(slice?.owners).includes(
-        user?.userId as number,
+      can_download: granularExport
+        ? findPermission('can_export_data', 'Superset', user?.roles)
+        : findPermission('can_csv', 'Superset', user?.roles),
+      can_export_image: granularExport
+        ? findPermission('can_export_image', 'Superset', user?.roles)
+        : findPermission('can_csv', 'Superset', user?.roles),
+      can_copy_clipboard: granularExport
+        ? findPermission('can_copy_clipboard', 'Superset', user?.roles)
+        : findPermission('can_csv', 'Superset', user?.roles),
+      can_overwrite: ensureIsArray(slice?.editors).some(
+        (editor: { id: number } | number) =>
+          userSubjects.includes(
+            typeof editor === 'number' ? editor : editor.id,
+          ),
       ),
       isDatasourceMetaLoading: false,
       isStarred: false,
@@ -159,6 +256,7 @@ export const hydrateExplore =
       // because `bootstrapData.controls` is undefined.
       controls: initialControls,
       form_data: initialFormData,
+      sliceName: initialSliceName,
       slice: initialSlice,
       controlsTransferred: explore.controlsTransferred,
       standalone: getUrlParam(URL_PARAMS.standalone),
@@ -166,17 +264,23 @@ export const hydrateExplore =
       metadata,
       saveAction,
       common,
+      ...(timeRangeLimits && { timeRangeLimits }),
     };
 
     // apply initial mapStateToProps for all controls, must execute AFTER
     // bootstrapState has initialized `controls`. Order of execution is not
     // guaranteed, so controls shouldn't rely on each other's mapped state.
+    const controlPanelState = { ...exploreState, initialTimeRange };
     Object.entries(exploreState.controls).forEach(([key, controlState]) => {
       exploreState.controls[key] = applyMapStateToPropsToControl(
         controlState,
-        exploreState,
+        controlPanelState,
       );
     });
+    const hydratedFormData = {
+      ...initialFormData,
+      ...getFormDataFromControls(exploreState.controls),
+    };
     const sliceFormData = initialSlice
       ? getFormDataFromControls(initialControls)
       : null;
@@ -193,11 +297,12 @@ export const hydrateExplore =
       sliceFormData,
       queryController: null,
       queriesResponse: null,
-      triggerQuery: false,
+      // With limits on, the save effect runs it once the check is valid.
+      triggerQuery: limitsOn ? false : !!saveAction,
       lastRendered: 0,
     };
 
-    return dispatch({
+    const result = dispatch({
       type: HYDRATE_EXPLORE,
       data: {
         charts: {
@@ -213,12 +318,35 @@ export const hydrateExplore =
           saveModalAlert: null,
           isVisible: false,
         },
-        explore: exploreState,
+        explore: { ...exploreState, chartStates },
+        dataMask,
       },
     });
+    if (
+      isFeatureEnabled(FeatureFlag.VersionHistory) &&
+      initialSlice?.slice_id &&
+      !isCachedFormData &&
+      !dashboardId &&
+      getUrlParam(URL_PARAMS.vizType) === null
+    ) {
+      dispatch(
+        hydrateChartNormalization({
+          chartId: initialSlice.slice_id,
+          hydrationSessionId: nanoid(),
+          transitions: automaticNormalizationTransitions(
+            persistedFormData,
+            preHydrationFormData,
+            hydratedFormData,
+          ),
+          invalidatedControls: {},
+          saveAttemptId: null,
+        }),
+      );
+    }
+    return result;
   };
 
 export type HydrateExplore = {
   type: typeof HYDRATE_EXPLORE;
-  data: ExplorePageState;
+  data: ExplorePageState & { dataMask?: DataMaskStateWithId };
 };

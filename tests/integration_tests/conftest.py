@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import os
+from collections.abc import Iterator
 from textwrap import dedent
 from typing import Any, Callable, TYPE_CHECKING
 from unittest.mock import patch
@@ -26,12 +27,17 @@ from unittest.mock import patch
 import pytest
 from flask.ctx import AppContext
 from flask_appbuilder.security.sqla import models as ab_models
-from sqlalchemy.engine import Engine
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
 
 from superset import db, security_manager
 from superset.extensions import feature_flag_manager
 from superset.utils.database import get_example_database, remove_database
 from superset.utils.json import json_dumps_w_dates
+from tests.integration_tests import (
+    time_range_limits_utils as range_data,
+    time_range_limits_write_utils as range_writes,
+)
 from tests.integration_tests.test_app import app, login
 
 if TYPE_CHECKING:
@@ -145,15 +151,15 @@ def setup_sample_data() -> Any:
         db.session.commit()
 
 
-def drop_from_schema(engine: Engine, schema_name: str):
-    schemas = engine.execute(f"SHOW SCHEMAS").fetchall()  # noqa: F541
+def drop_from_schema(conn: Connection, schema_name: str):
+    schemas = conn.execute(text("SHOW SCHEMAS")).fetchall()  # noqa: F541
     if schema_name not in [s[0] for s in schemas]:
         # schema doesn't exist
         return
-    tables_or_views = engine.execute(f"SHOW TABLES in {schema_name}").fetchall()
+    tables_or_views = conn.execute(text(f"SHOW TABLES in {schema_name}")).fetchall()
     for tv in tables_or_views:
-        engine.execute(f"DROP TABLE IF EXISTS {schema_name}.{tv[0]}")
-        engine.execute(f"DROP VIEW IF EXISTS {schema_name}.{tv[0]}")
+        conn.execute(text(f"DROP TABLE IF EXISTS {schema_name}.{tv[0]}"))
+        conn.execute(text(f"DROP VIEW IF EXISTS {schema_name}.{tv[0]}"))
 
 
 @pytest.fixture(scope="session")
@@ -212,13 +218,14 @@ def setup_presto_if_needed():
     if backend in {"presto", "hive"}:
         database = get_example_database()
         with database.get_sqla_engine() as engine:
-            drop_from_schema(engine, CTAS_SCHEMA_NAME)
-            engine.execute(f"DROP SCHEMA IF EXISTS {CTAS_SCHEMA_NAME}")
-            engine.execute(f"CREATE SCHEMA {CTAS_SCHEMA_NAME}")
+            with engine.begin() as conn:
+                drop_from_schema(conn, CTAS_SCHEMA_NAME)
+                conn.execute(text(f"DROP SCHEMA IF EXISTS {CTAS_SCHEMA_NAME}"))
+                conn.execute(text(f"CREATE SCHEMA {CTAS_SCHEMA_NAME}"))
 
-            drop_from_schema(engine, ADMIN_SCHEMA_NAME)
-            engine.execute(f"DROP SCHEMA IF EXISTS {ADMIN_SCHEMA_NAME}")
-            engine.execute(f"CREATE SCHEMA {ADMIN_SCHEMA_NAME}")
+                drop_from_schema(conn, ADMIN_SCHEMA_NAME)
+                conn.execute(text(f"DROP SCHEMA IF EXISTS {ADMIN_SCHEMA_NAME}"))
+                conn.execute(text(f"CREATE SCHEMA {ADMIN_SCHEMA_NAME}"))
 
 
 def with_feature_flags(**mock_feature_flags):
@@ -287,15 +294,19 @@ def virtual_dataset():
         ),
         database=get_example_database(),
     )
-    TableColumn(column_name="col1", type="INTEGER", table=dataset)
-    TableColumn(column_name="col2", type="VARCHAR(255)", table=dataset)
-    TableColumn(column_name="col3", type="DECIMAL(4,2)", table=dataset)
-    TableColumn(column_name="col4", type="VARCHAR(255)", table=dataset)
-    # Different database dialect datetime type is not consistent, so temporarily use varchar  # noqa: E501
-    TableColumn(column_name="col5", type="VARCHAR(255)", table=dataset)
-    TableColumn(column_name="col6", type="INTEGER", table=dataset)
+    columns = [
+        TableColumn(column_name="col1", type="INTEGER", table=dataset),
+        TableColumn(column_name="col2", type="VARCHAR(255)", table=dataset),
+        TableColumn(column_name="col3", type="DECIMAL(4,2)", table=dataset),
+        TableColumn(column_name="col4", type="VARCHAR(255)", table=dataset),
+        # Different database dialect datetime type is not consistent, so temporarily use varchar  # noqa: E501
+        TableColumn(column_name="col5", type="VARCHAR(255)", table=dataset),
+        TableColumn(column_name="col6", type="INTEGER", table=dataset),
+    ]
 
-    SqlMetric(metric_name="count", expression="count(*)", table=dataset)
+    metric = SqlMetric(metric_name="count", expression="count(*)", table=dataset)
+    db.session.add(metric)
+    db.session.add_all(columns)
     db.session.add(dataset)
     db.session.commit()
 
@@ -327,16 +338,20 @@ def virtual_dataset_with_comments():
         ),
         database=get_example_database(),
     )
-    TableColumn(column_name="col1", type="INTEGER", table=dataset)
-    TableColumn(column_name="col2", type="VARCHAR(255)", table=dataset)
-    TableColumn(column_name="col3", type="DECIMAL(4,2)", table=dataset)
-    TableColumn(column_name="col4", type="VARCHAR(255)", table=dataset)
-    # Different database dialect datetime type is not consistent, so temporarily use varchar  # noqa: E501
-    TableColumn(column_name="col5", type="VARCHAR(255)", table=dataset)
-    TableColumn(column_name="col6", type="INTEGER", table=dataset)
+    columns = [
+        TableColumn(column_name="col1", type="INTEGER", table=dataset),
+        TableColumn(column_name="col2", type="VARCHAR(255)", table=dataset),
+        TableColumn(column_name="col3", type="DECIMAL(4,2)", table=dataset),
+        TableColumn(column_name="col4", type="VARCHAR(255)", table=dataset),
+        # Different database dialect datetime type is not consistent, so temporarily use varchar  # noqa: E501
+        TableColumn(column_name="col5", type="VARCHAR(255)", table=dataset),
+        TableColumn(column_name="col6", type="INTEGER", table=dataset),
+    ]
 
-    SqlMetric(metric_name="count", expression="count(*)", table=dataset)
+    metric = SqlMetric(metric_name="count", expression="count(*)", table=dataset)
+    db.session.add(metric)
     db.session.add(dataset)
+    db.session.add_all(columns)
     db.session.commit()
 
     yield dataset
@@ -355,62 +370,65 @@ def physical_dataset():
     with example_database.get_sqla_engine() as engine:
         quoter = get_identifier_quoter(engine.name)
         # sqlite can only execute one statement at a time
-        engine.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS physical_dataset(
-            col1 INTEGER,
-            col2 VARCHAR(255),
-            col3 DECIMAL(4,2),
-            col4 VARCHAR(255),
-            col5 TIMESTAMP DEFAULT '1970-01-01 00:00:01',
-            col6 TIMESTAMP DEFAULT '1970-01-01 00:00:01',
-            {quoter("time column with spaces")} TIMESTAMP DEFAULT '1970-01-01 00:00:01'
-            );
-            """
-        )
-        engine.execute(
-            """
-            INSERT INTO physical_dataset values
-            (0, 'a', 1.0, NULL, '2000-01-01 00:00:00', '2002-01-03 00:00:00', '2002-01-03 00:00:00'),
-            (1, 'b', 1.1, NULL, '2000-01-02 00:00:00', '2002-02-04 00:00:00', '2002-02-04 00:00:00'),
-            (2, 'c', 1.2, NULL, '2000-01-03 00:00:00', '2002-03-07 00:00:00', '2002-03-07 00:00:00'),
-            (3, 'd', 1.3, NULL, '2000-01-04 00:00:00', '2002-04-12 00:00:00', '2002-04-12 00:00:00'),
-            (4, 'e', 1.4, NULL, '2000-01-05 00:00:00', '2002-05-11 00:00:00', '2002-05-11 00:00:00'),
-            (5, 'f', 1.5, NULL, '2000-01-06 00:00:00', '2002-06-13 00:00:00', '2002-06-13 00:00:00'),
-            (6, 'g', 1.6, NULL, '2000-01-07 00:00:00', '2002-07-15 00:00:00', '2002-07-15 00:00:00'),
-            (7, 'h', 1.7, NULL, '2000-01-08 00:00:00', '2002-08-18 00:00:00', '2002-08-18 00:00:00'),
-            (8, 'i', 1.8, NULL, '2000-01-09 00:00:00', '2002-09-20 00:00:00', '2002-09-20 00:00:00'),
-            (9, 'j', 1.9, NULL, '2000-01-10 00:00:00', '2002-10-22 00:00:00', '2002-10-22 00:00:00');
-        """  # noqa: E501
-        )
+        with engine.begin() as conn:
+            conn.execute(
+                text(f"""
+                CREATE TABLE IF NOT EXISTS physical_dataset(
+                col1 INTEGER,
+                col2 VARCHAR(255),
+                col3 DECIMAL(4,2),
+                col4 VARCHAR(255),
+                col5 TIMESTAMP DEFAULT '1970-01-01 00:00:01',
+                col6 TIMESTAMP DEFAULT '1970-01-01 00:00:01',
+                {quoter("time column with spaces")} TIMESTAMP DEFAULT '1970-01-01 00:00:01'
+                );
+                """)  # noqa: E501
+            )
+            conn.execute(
+                text("""
+                INSERT INTO physical_dataset values
+                (0, 'a', 1.0, NULL, '2000-01-01 00:00:00', '2002-01-03 00:00:00', '2002-01-03 00:00:00'),
+                (1, 'b', 1.1, NULL, '2000-01-02 00:00:00', '2002-02-04 00:00:00', '2002-02-04 00:00:00'),
+                (2, 'c', 1.2, NULL, '2000-01-03 00:00:00', '2002-03-07 00:00:00', '2002-03-07 00:00:00'),
+                (3, 'd', 1.3, NULL, '2000-01-04 00:00:00', '2002-04-12 00:00:00', '2002-04-12 00:00:00'),
+                (4, 'e', 1.4, NULL, '2000-01-05 00:00:00', '2002-05-11 00:00:00', '2002-05-11 00:00:00'),
+                (5, 'f', 1.5, NULL, '2000-01-06 00:00:00', '2002-06-13 00:00:00', '2002-06-13 00:00:00'),
+                (6, 'g', 1.6, NULL, '2000-01-07 00:00:00', '2002-07-15 00:00:00', '2002-07-15 00:00:00'),
+                (7, 'h', 1.7, NULL, '2000-01-08 00:00:00', '2002-08-18 00:00:00', '2002-08-18 00:00:00'),
+                (8, 'i', 1.8, NULL, '2000-01-09 00:00:00', '2002-09-20 00:00:00', '2002-09-20 00:00:00'),
+                (9, 'j', 1.9, NULL, '2000-01-10 00:00:00', '2002-10-22 00:00:00', '2002-10-22 00:00:00');
+                """)  # noqa: E501
+            )
 
     dataset = SqlaTable(
         table_name="physical_dataset",
         database=example_database,
     )
-    TableColumn(column_name="col1", type="INTEGER", table=dataset)
-    TableColumn(column_name="col2", type="VARCHAR(255)", table=dataset)
-    TableColumn(column_name="col3", type="DECIMAL(4,2)", table=dataset)
-    TableColumn(column_name="col4", type="VARCHAR(255)", table=dataset)
-    TableColumn(column_name="col5", type="TIMESTAMP", is_dttm=True, table=dataset)
-    TableColumn(column_name="col6", type="TIMESTAMP", is_dttm=True, table=dataset)
-    TableColumn(
-        column_name="time column with spaces",
-        type="TIMESTAMP",
-        is_dttm=True,
-        table=dataset,
-    )
-    SqlMetric(metric_name="count", expression="count(*)", table=dataset)
+    columns = [
+        TableColumn(column_name="col1", type="INTEGER", table=dataset),
+        TableColumn(column_name="col2", type="VARCHAR(255)", table=dataset),
+        TableColumn(column_name="col3", type="DECIMAL(4,2)", table=dataset),
+        TableColumn(column_name="col4", type="VARCHAR(255)", table=dataset),
+        TableColumn(column_name="col5", type="TIMESTAMP", is_dttm=True, table=dataset),
+        TableColumn(column_name="col6", type="TIMESTAMP", is_dttm=True, table=dataset),
+        TableColumn(
+            column_name="time column with spaces",
+            type="TIMESTAMP",
+            is_dttm=True,
+            table=dataset,
+        ),
+    ]
+    metric = SqlMetric(metric_name="count", expression="count(*)", table=dataset)
+    db.session.add(metric)
     db.session.add(dataset)
+    db.session.add_all(columns)
     db.session.commit()
 
     yield dataset
 
-    engine.execute(
-        """
-        DROP TABLE physical_dataset;
-    """
-    )
+    with example_database.get_sqla_engine() as engine:
+        with engine.begin() as conn:
+            conn.execute(text("DROP TABLE physical_dataset"))
     dataset = db.session.query(SqlaTable).filter_by(table_name="physical_dataset").all()
     for ds in dataset:
         db.session.delete(ds)
@@ -432,11 +450,15 @@ def virtual_dataset_comma_in_column_value():
         ),
         database=get_example_database(),
     )
-    TableColumn(column_name="col1", type="VARCHAR(255)", table=dataset)
-    TableColumn(column_name="col2", type="VARCHAR(255)", table=dataset)
+    columns = [
+        TableColumn(column_name="col1", type="VARCHAR(255)", table=dataset),
+        TableColumn(column_name="col2", type="VARCHAR(255)", table=dataset),
+    ]
 
-    SqlMetric(metric_name="count", expression="count(*)", table=dataset)
+    metric = SqlMetric(metric_name="count", expression="count(*)", table=dataset)
+    db.session.add(metric)
     db.session.add(dataset)
+    db.session.add_all(columns)
     db.session.commit()
 
     yield dataset
@@ -459,3 +481,161 @@ only_mysql = pytest.mark.skipif(
     "mysql" not in os.environ.get("SUPERSET__SQLALCHEMY_DATABASE_URI", ""),
     reason="Only run test case in MySQL",
 )
+
+
+@pytest.fixture(scope="module")
+def limits_data() -> Iterator[dict[str, int]]:
+    with range_data.app.app_context():
+        database = range_data.get_example_database()
+        today = range_data.datetime.combine(
+            range_data.datetime.now().date(),
+            range_data.datetime.min.time(),
+        )
+        df = range_data.pd.DataFrame(
+            {
+                "ds": [
+                    today - range_data.timedelta(days=days)
+                    for days in range(0, 400, 10)
+                ],
+                "name": [f"n{days % 3}" for days in range(0, 400, 10)],
+                "value": list(range(0, 400, 10)),
+            }
+        )
+        with database.get_sqla_engine() as engine:
+            df.to_sql(
+                range_data.TABLE_NAME,
+                engine,
+                if_exists="replace",
+                index=False,
+                dtype={
+                    "ds": range_data.DateTime(),
+                    "name": range_data.String(10),
+                    "value": range_data.Integer(),
+                },
+                schema=range_data.get_example_default_schema(),
+            )
+        table = range_data.create_table_metadata(range_data.TABLE_NAME, database)
+        table.fetch_metadata()
+        table.main_dttm_col = "ds"
+        if not any((metric.metric_name == "count" for metric in table.metrics)):
+            table.metrics.append(
+                range_data.SqlMetric(metric_name="count", expression="COUNT(*)")
+            )
+        range_data.db.session.commit()
+        chart = range_data.Slice(
+            slice_name="Time range limits chart",
+            viz_type="table",
+            datasource_type="table",
+            datasource_id=table.id,
+            params=range_data.json.dumps({"datasource": f"{table.id}__table"}),
+        )
+        range_data.db.session.add(chart)
+        range_data.db.session.commit()
+        chart.query_context = range_data.json.dumps(
+            range_data.query_context(table.id, "Last 60 days", slice_id=chart.id)
+        )
+        dashboard = range_data.Dashboard(
+            dashboard_title="Time range limits",
+            slug="time-range-limits",
+            slices=[chart],
+            json_metadata=range_data.json.dumps(
+                {"time_range_limits": range_data.span_policy(30)}
+            ),
+            published=True,
+        )
+        range_data.db.session.add(dashboard)
+        other_chart = range_data.Slice(
+            slice_name="Time range limits other chart",
+            viz_type="table",
+            datasource_type="table",
+            datasource_id=table.id,
+            params=range_data.json.dumps({"datasource": f"{table.id}__table"}),
+        )
+        other_dashboard = range_data.Dashboard(
+            dashboard_title="Time range limits other",
+            slug="time-range-limits-other",
+            slices=[other_chart],
+            json_metadata=range_data.json.dumps(
+                {"time_range_limits": range_data.span_policy(30)}
+            ),
+            published=True,
+        )
+        range_data.db.session.add(other_dashboard)
+        range_data.db.session.commit()
+        ids = {
+            "table": table.id,
+            "chart": chart.id,
+            "dashboard": dashboard.id,
+            "other_chart": other_chart.id,
+            "other_dashboard": other_dashboard.id,
+        }
+    yield ids
+    with range_data.app.app_context():
+        for dashboard_key in ("dashboard", "other_dashboard"):
+            if dashboard := range_data.db.session.get(
+                range_data.Dashboard, ids[dashboard_key]
+            ):
+                dashboard.slices = []
+                dashboard.embedded = []
+                range_data.db.session.delete(dashboard)
+        for chart_key in ("chart", "other_chart"):
+            if chart := range_data.db.session.get(range_data.Slice, ids[chart_key]):
+                range_data.db.session.delete(chart)
+        if table := range_data.db.session.get(range_data.SqlaTable, ids["table"]):
+            range_data.db.session.delete(table)
+        range_data.db.session.commit()
+        with range_data.get_example_database().get_sqla_engine() as engine:
+            with engine.begin() as connection:
+                connection.execute(
+                    range_data.text(f"DROP TABLE IF EXISTS {range_data.TABLE_NAME}")
+                )
+
+
+class LimitsTestCase(range_writes.SupersetTestCase):
+    created: list[tuple[type, Any]]
+
+    def track(self, model: Any) -> None:
+        self.created.append((type(model), model.uuid))
+
+    @pytest.fixture(autouse=True)
+    def _cleanup(self) -> Iterator[None]:
+        self.created = []
+        yield
+        with range_writes.app.app_context():
+            range_writes.db.session.rollback()
+            for model_cls, uuid in reversed(self.created):
+                row = (
+                    range_writes.db.session.query(model_cls)
+                    .execution_options(
+                        **{range_writes.SKIP_VISIBILITY_FILTER_CLASSES: {model_cls}}
+                    )
+                    .filter_by(uuid=uuid)
+                    .one_or_none()
+                )
+                if row is None:
+                    continue
+                if isinstance(row, range_writes.Dashboard):
+                    row.slices = []
+                range_writes.db.session.delete(row)
+            range_writes.db.session.commit()
+
+    def dashboard(self, policy: Any = None, **kwargs: Any) -> range_writes.Dashboard:
+        admin = range_writes.security_manager.find_user(range_writes.ADMIN_USERNAME)
+        dashboard = range_writes.Dashboard(
+            dashboard_title=kwargs.pop("title", "Limits writes"),
+            slug=kwargs.pop("slug", None),
+            json_metadata=range_writes.metadata(policy),
+            published=True,
+            **kwargs,
+        )
+        dashboard.editors = range_writes.subjects_from_users([admin])
+        range_writes.db.session.add(dashboard)
+        range_writes.db.session.commit()
+        self.track(dashboard)
+        return dashboard
+
+    def assert_unavailable(self, response: Any) -> None:
+        assert response.status_code == 503, response.json
+        (error,) = response.json["errors"]
+        assert error["error_type"] == "TIME_RANGE_LIMIT_ERROR"
+        assert error["extra"]["reason_code"] == "POLICY_UNAVAILABLE"

@@ -18,18 +18,19 @@
  */
 import { useMemo } from 'react';
 import { useSelector } from 'react-redux';
-import { Filter, t } from '@superset-ui/core';
+import { t } from '@apache-superset/core/translation';
 import { Layout, LayoutItem, RootState } from 'src/dashboard/types';
 import { DASHBOARD_ROOT_ID } from 'src/dashboard/util/constants';
 import { CHART_TYPE } from 'src/dashboard/util/componentTypes';
 import { useChartIds } from 'src/dashboard/util/charts/useChartIds';
+import { FilterElement } from '../FilterBar/FilterControls/types';
 
 const extractTabLabel = (tab?: LayoutItem) =>
   tab?.meta?.text || tab?.meta?.defaultText || '';
 const extractChartLabel = (chart?: LayoutItem) =>
   chart?.meta?.sliceNameOverride || chart?.meta?.sliceName || chart?.id || '';
 
-export const useFilterScope = (filter: Filter) => {
+export const useFilterScope = (filter: FilterElement) => {
   const layout = useSelector<RootState, Layout>(
     state => state.dashboardLayout.present,
   );
@@ -37,7 +38,7 @@ export const useFilterScope = (filter: Filter) => {
 
   return useMemo(() => {
     let topLevelTabs: string[] | undefined;
-    const topElementId = layout[DASHBOARD_ROOT_ID].children[0];
+    const [topElementId] = layout[DASHBOARD_ROOT_ID].children;
     if (topElementId.startsWith('TABS-')) {
       topLevelTabs = layout[topElementId].children;
     }
@@ -76,7 +77,7 @@ export const useFilterScope = (filter: Filter) => {
 
     // no top level tabs, charts excluded
     // returns "CHART1, CHART2"
-    if (filter.scope.rootPath[0] === DASHBOARD_ROOT_ID) {
+    if (filter.scope.rootPath[0] === DASHBOARD_ROOT_ID && !topLevelTabs) {
       return {
         charts: chartIds
           .filter(chartId => !filter.scope.excluded.includes(chartId))
@@ -93,24 +94,34 @@ export const useFilterScope = (filter: Filter) => {
     // top level tabs, charts excluded
     // returns "TAB1, TAB2, CHART1"
     if (topLevelTabs) {
-      // We start assuming that all charts are in scope for all tabs in the root path
-      const topLevelTabsInFullScope = [...filter.scope.rootPath];
+      // We start assuming that all charts are in scope for all tabs in the root path.
+      // A scope anchored at the dashboard root covers every top level tab that
+      // holds a chart.
+      const topLevelTabsInRootPath =
+        filter.scope.rootPath[0] === DASHBOARD_ROOT_ID
+          ? topLevelTabs.filter(tabId =>
+              layoutCharts.some(chart => chart.parents?.includes(tabId)),
+            )
+          : filter.scope.rootPath;
       const layoutChartElementsInTabsInScope = layoutCharts.filter(element =>
         element.parents?.some(parent =>
-          topLevelTabsInFullScope.includes(parent),
+          topLevelTabsInRootPath.includes(parent),
         ),
       );
-      // Exclude the tabs that contain excluded charts
-      filter.scope.excluded.forEach(chartId => {
-        const excludedIndex = topLevelTabsInFullScope.findIndex(tabId =>
-          layoutChartElementsInTabsInScope
-            .find(chart => chart.meta.chartId === chartId)
-            ?.parents?.includes(tabId),
-        );
-        if (excludedIndex > -1) {
-          topLevelTabsInFullScope.splice(excludedIndex, 1);
-        }
-      });
+      // Exclude the tabs that contain excluded charts. A chart can sit in more
+      // than one tab, so every layout element of an excluded chart counts.
+      const tabsWithExcludedCharts = new Set(
+        layoutChartElementsInTabsInScope
+          .filter(chart =>
+            filter.scope.excluded.some(
+              chartId => chartId === chart.meta.chartId,
+            ),
+          )
+          .flatMap(chart => chart.parents ?? []),
+      );
+      const topLevelTabsInFullScope = topLevelTabsInRootPath.filter(
+        tabId => !tabsWithExcludedCharts.has(tabId),
+      );
       // Handle charts that are in scope but belong to excluded tabs.
       const chartsInExcludedTabs = chartIds
         .filter(chartId => !filter.scope.excluded.includes(chartId))

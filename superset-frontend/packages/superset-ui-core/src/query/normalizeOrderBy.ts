@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { isEmpty } from 'lodash';
+import { isEmpty } from 'lodash-es';
 
 import { QueryObject } from './types';
 
@@ -25,7 +25,7 @@ export default function normalizeOrderBy(
 ): QueryObject {
   if (Array.isArray(queryObject.orderby) && queryObject.orderby.length > 0) {
     // ensure a valid orderby clause
-    const orderbyClause = queryObject.orderby[0];
+    const [orderbyClause] = queryObject.orderby;
     if (
       Array.isArray(orderbyClause) &&
       orderbyClause.length === 2 &&
@@ -63,7 +63,6 @@ export default function normalizeOrderBy(
   ) {
     return {
       ...cloneQueryObject,
-      // @ts-ignore
       orderby: [[queryObject.legacy_order_by, isAsc]],
     };
   }

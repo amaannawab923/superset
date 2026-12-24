@@ -23,13 +23,13 @@ import {
   SupersetClient,
   buildQueryContext,
   QueryFormData,
-  configure as configureTranslation,
   ChartClient,
   getChartBuildQueryRegistry,
   getChartMetadataRegistry,
   ChartMetadata,
   VizType,
 } from '@superset-ui/core';
+import { configure as configureTranslation } from '@apache-superset/core/translation';
 
 import { LOGIN_GLOB } from '../fixtures/constants';
 import { sankeyFormData } from '../fixtures/formData';
@@ -37,278 +37,231 @@ import { SliceIdAndOrFormData } from '../../../src/chart/clients/ChartClient';
 
 configureTranslation();
 
-describe('ChartClient', () => {
-  let chartClient: ChartClient;
+beforeAll(() => fetchMock.mockGlobal());
+afterAll(() => fetchMock.hardReset());
 
-  beforeAll(() => {
-    fetchMock.get(LOGIN_GLOB, { result: '1234' });
-    SupersetClient.reset();
-    SupersetClient.configure().init();
-  });
+let chartClient: ChartClient;
 
-  beforeEach(() => {
-    chartClient = new ChartClient();
-  });
+beforeAll(() => {
+  fetchMock.get(LOGIN_GLOB, { result: '1234' });
+  SupersetClient.reset();
+  SupersetClient.configure().init();
+});
 
-  afterEach(() => fetchMock.restore());
+beforeEach(() => {
+  chartClient = new ChartClient();
+});
 
-  describe('new ChartClient(config)', () => {
-    it('creates a client without argument', () => {
-      expect(chartClient).toBeInstanceOf(ChartClient);
-    });
-    it('creates a client with specified config.client', () => {
-      const customClient = new SupersetClientClass();
-      chartClient = new ChartClient({ client: customClient });
-      expect(chartClient).toBeInstanceOf(ChartClient);
-      expect(chartClient.client).toBe(customClient);
-    });
-  });
+afterEach(() => fetchMock.removeRoutes().clearHistory());
 
-  describe('.loadFormData({ sliceId, formData }, options)', () => {
-    const sliceId = 123;
-    it('fetches formData if given only sliceId', () => {
-      fetchMock.get(
-        `glob:*/api/v1/form_data/?slice_id=${sliceId}`,
-        sankeyFormData,
-      );
+test('ChartClient new ChartClient(config) creates a client without argument', () => {
+  expect(chartClient).toBeInstanceOf(ChartClient);
+});
+test('ChartClient new ChartClient(config) creates a client with specified config.client', () => {
+  const customClient = new SupersetClientClass();
+  chartClient = new ChartClient({ client: customClient });
+  expect(chartClient).toBeInstanceOf(ChartClient);
+  expect(chartClient.client).toBe(customClient);
+});
 
-      return expect(chartClient.loadFormData({ sliceId })).resolves.toEqual(
-        sankeyFormData,
-      );
-    });
-    it('fetches formData from sliceId and merges with specify formData if both fields are specified', () => {
-      fetchMock.get(
-        `glob:*/api/v1/form_data/?slice_id=${sliceId}`,
-        sankeyFormData,
-      );
+const sliceId = 123;
+test('ChartClient .loadFormData({ sliceId, formData }, options) fetches formData if given only sliceId', () => {
+  fetchMock.get(`glob:*/api/v1/form_data/?slice_id=${sliceId}`, sankeyFormData);
 
-      return expect(
-        chartClient.loadFormData({
-          sliceId,
-          formData: {
-            granularity: 'second',
-            viz_type: VizType.Bar,
-          },
-        }),
-      ).resolves.toEqual({
-        ...sankeyFormData,
+  return expect(chartClient.loadFormData({ sliceId })).resolves.toEqual(
+    sankeyFormData,
+  );
+});
+test('ChartClient .loadFormData({ sliceId, formData }, options) fetches formData from sliceId and merges with specify formData if both fields are specified', () => {
+  fetchMock.get(`glob:*/api/v1/form_data/?slice_id=${sliceId}`, sankeyFormData);
+
+  return expect(
+    chartClient.loadFormData({
+      sliceId,
+      formData: {
         granularity: 'second',
         viz_type: VizType.Bar,
-      });
-    });
-    it('returns promise of formData if only formData was given', () =>
-      expect(
-        chartClient.loadFormData({
-          formData: {
-            datasource: '1__table',
-            granularity: 'minute',
-            viz_type: VizType.Line,
-          },
-        }),
-      ).resolves.toEqual({
+      },
+    }),
+  ).resolves.toEqual({
+    ...sankeyFormData,
+    granularity: 'second',
+    viz_type: VizType.Bar,
+  });
+});
+test('ChartClient .loadFormData({ sliceId, formData }, options) returns promise of formData if only formData was given', () =>
+  expect(
+    chartClient.loadFormData({
+      formData: {
         datasource: '1__table',
         granularity: 'minute',
         viz_type: VizType.Line,
-      }));
-    it('rejects if none of sliceId or formData is specified', () =>
-      expect(
-        chartClient.loadFormData({} as SliceIdAndOrFormData),
-      ).rejects.toEqual(
-        new Error('At least one of sliceId or formData must be specified'),
-      ));
-  });
+      },
+    }),
+  ).resolves.toEqual({
+    datasource: '1__table',
+    granularity: 'minute',
+    viz_type: VizType.Line,
+  }));
+test('ChartClient .loadFormData({ sliceId, formData }, options) rejects if none of sliceId or formData is specified', () =>
+  expect(chartClient.loadFormData({} as SliceIdAndOrFormData)).rejects.toEqual(
+    new Error('At least one of sliceId or formData must be specified'),
+  ));
 
-  describe('.loadQueryData(formData, options)', () => {
-    it('returns a promise of query data for known chart type', () => {
-      getChartMetadataRegistry().registerValue(
-        VizType.WordCloud,
-        new ChartMetadata({ name: 'Word Cloud', thumbnail: '' }),
-      );
+test('ChartClient .loadQueryData(formData, options) returns a promise of query data for known chart type', async () => {
+  getChartMetadataRegistry().registerValue(
+    VizType.WordCloud,
+    new ChartMetadata({ name: 'Word Cloud', thumbnail: '' }),
+  );
 
-      getChartBuildQueryRegistry().registerValue(
-        VizType.WordCloud,
-        (formData: QueryFormData) => buildQueryContext(formData),
-      );
-      fetchMock.post('glob:*/api/v1/chart/data', [
-        {
-          field1: 'abc',
-          field2: 'def',
-        },
-      ]);
-
-      return expect(
-        chartClient.loadQueryData({
-          granularity: 'minute',
-          viz_type: VizType.WordCloud,
-          datasource: '1__table',
-        }),
-      ).resolves.toEqual([
-        {
-          field1: 'abc',
-          field2: 'def',
-        },
-      ]);
-    });
-    it('returns a promise that rejects for unknown chart type', () =>
-      expect(
-        chartClient.loadQueryData({
-          granularity: 'minute',
-          viz_type: 'rainbow_3d_pie',
-          datasource: '1__table',
-        }),
-      ).rejects.toEqual(new Error('Unknown chart type: rainbow_3d_pie')));
-
-    it('fetches data from the legacy API if ChartMetadata has useLegacyApi=true,', () => {
-      // note legacy charts do not register a buildQuery function in the registry
-      getChartMetadataRegistry().registerValue(
-        'word_cloud_legacy',
-        new ChartMetadata({
-          name: 'Legacy Word Cloud',
-          thumbnail: '.png',
-          useLegacyApi: true,
-        }),
-      );
-
-      fetchMock.post('glob:*/api/v1/chart/data', () =>
-        Promise.reject(new Error('Unexpected all to v1 API')),
-      );
-
-      fetchMock.post('glob:*/superset/explore_json/', {
+  getChartBuildQueryRegistry().registerValue(
+    VizType.WordCloud,
+    (formData: QueryFormData) => buildQueryContext(formData),
+  );
+  // The real /api/v1/chart/data endpoint wraps its results in
+  // `{ result: [...] }`, not a bare array.
+  fetchMock.post('glob:*/api/v1/chart/data', {
+    result: [
+      {
         field1: 'abc',
         field2: 'def',
-      });
-
-      return expect(
-        chartClient.loadQueryData({
-          granularity: 'minute',
-          viz_type: 'word_cloud_legacy',
-          datasource: '1__table',
-        }),
-      ).resolves.toEqual([
-        {
-          field1: 'abc',
-          field2: 'def',
-        },
-      ]);
-    });
+      },
+    ],
   });
 
-  describe('.loadDatasource(datasourceKey, options)', () => {
-    it('fetches datasource', () => {
-      fetchMock.get(
-        'glob:*/superset/fetch_datasource_metadata?datasourceKey=1__table',
-        {
-          field1: 'abc',
-          field2: 'def',
-        },
-      );
+  await expect(
+    chartClient.loadQueryData({
+      granularity: 'minute',
+      viz_type: VizType.WordCloud,
+      datasource: '1__table',
+    }),
+  ).resolves.toEqual([
+    {
+      field1: 'abc',
+      field2: 'def',
+    },
+  ]);
 
-      return expect(chartClient.loadDatasource('1__table')).resolves.toEqual({
-        field1: 'abc',
-        field2: 'def',
-      });
-    });
+  // The query context fields must be posted at the top level of the
+  // request body -- the endpoint's schema does not expect them nested
+  // under a `query_context` key.
+  const calls = fetchMock.callHistory.calls('glob:*/api/v1/chart/data');
+  const requestBody = JSON.parse(
+    (calls[0].options as RequestInit).body as string,
+  );
+  expect(requestBody.query_context).toBeUndefined();
+  expect(requestBody.datasource).toEqual({ id: 1, type: 'table' });
+});
+test('ChartClient .loadQueryData(formData, options) returns a promise that rejects for unknown chart type', () =>
+  expect(
+    chartClient.loadQueryData({
+      granularity: 'minute',
+      viz_type: 'rainbow_3d_pie',
+      datasource: '1__table',
+    }),
+  ).rejects.toEqual(new Error('Unknown chart type: rainbow_3d_pie')));
+
+test('ChartClient .loadDatasource(datasourceKey, options) fetches datasource', () => {
+  fetchMock.get('glob:*/fetch_datasource_metadata?datasourceKey=1__table', {
+    field1: 'abc',
+    field2: 'def',
   });
 
-  describe('.loadAnnotation(annotationLayer)', () => {
-    it('returns an empty object if the annotation layer does not require query', () =>
-      expect(
-        chartClient.loadAnnotation({
-          name: 'my-annotation',
-        }),
-      ).resolves.toEqual({}));
-    it('otherwise returns a rejected promise because it is not implemented yet', () =>
-      expect(
-        chartClient.loadAnnotation({
-          name: 'my-annotation',
-          sourceType: 'abc',
-        }),
-      ).rejects.toEqual(new Error('This feature is not implemented yet.')));
+  return expect(chartClient.loadDatasource('1__table')).resolves.toEqual({
+    field1: 'abc',
+    field2: 'def',
+  });
+});
+
+test('ChartClient .loadAnnotation(annotationLayer) returns an empty object if the annotation layer does not require query', () =>
+  expect(
+    chartClient.loadAnnotation({
+      name: 'my-annotation',
+    }),
+  ).resolves.toEqual({}));
+test('ChartClient .loadAnnotation(annotationLayer) otherwise returns a rejected promise because it is not implemented yet', () =>
+  expect(
+    chartClient.loadAnnotation({
+      name: 'my-annotation',
+      sourceType: 'abc',
+    }),
+  ).rejects.toEqual(new Error('This feature is not implemented yet.')));
+
+test('ChartClient .loadAnnotations(annotationLayers) loads multiple annotation layers and combine results', () =>
+  expect(
+    chartClient.loadAnnotations([
+      {
+        name: 'anno1',
+      },
+      {
+        name: 'anno2',
+      },
+      {
+        name: 'anno3',
+      },
+    ]),
+  ).resolves.toEqual({
+    anno1: {},
+    anno2: {},
+    anno3: {},
+  }));
+test('ChartClient .loadAnnotations(annotationLayers) returns an empty object if input is not an array', () =>
+  expect(chartClient.loadAnnotations()).resolves.toEqual({}));
+test('ChartClient .loadAnnotations(annotationLayers) returns an empty object if input is an empty array', () =>
+  expect(chartClient.loadAnnotations()).resolves.toEqual({}));
+
+const chartDataSliceId = 10120;
+test('ChartClient .loadChartData({ sliceId, formData }) loadAllDataNecessaryForAChart', () => {
+  fetchMock.get(`glob:*/api/v1/form_data/?slice_id=${chartDataSliceId}`, {
+    granularity: 'minute',
+    viz_type: VizType.Line,
+    datasource: '1__table',
+    color: 'living-coral',
   });
 
-  describe('.loadAnnotations(annotationLayers)', () => {
-    it('loads multiple annotation layers and combine results', () =>
-      expect(
-        chartClient.loadAnnotations([
-          {
-            name: 'anno1',
-          },
-          {
-            name: 'anno2',
-          },
-          {
-            name: 'anno3',
-          },
-        ]),
-      ).resolves.toEqual({
-        anno1: {},
-        anno2: {},
-        anno3: {},
-      }));
-    it('returns an empty object if input is not an array', () =>
-      expect(chartClient.loadAnnotations()).resolves.toEqual({}));
-    it('returns an empty object if input is an empty array', () =>
-      expect(chartClient.loadAnnotations()).resolves.toEqual({}));
+  fetchMock.get('glob:*/fetch_datasource_metadata?datasourceKey=1__table', {
+    name: 'transactions',
+    schema: 'staging',
   });
 
-  describe('.loadChartData({ sliceId, formData })', () => {
-    const sliceId = 10120;
-    it('loadAllDataNecessaryForAChart', () => {
-      fetchMock.get(`glob:*/api/v1/form_data/?slice_id=${sliceId}`, {
-        granularity: 'minute',
-        viz_type: VizType.Line,
-        datasource: '1__table',
-        color: 'living-coral',
-      });
+  fetchMock.post('glob:*/api/v1/chart/data', {
+    lorem: 'ipsum',
+    dolor: 'sit',
+    amet: true,
+  });
 
-      fetchMock.get(
-        'glob:*/superset/fetch_datasource_metadata?datasourceKey=1__table',
-        {
-          name: 'transactions',
-          schema: 'staging',
-        },
-      );
+  getChartMetadataRegistry().registerValue(
+    VizType.Line,
+    new ChartMetadata({ name: 'Line', thumbnail: '.gif' }),
+  );
 
-      fetchMock.post('glob:*/api/v1/chart/data', {
+  getChartBuildQueryRegistry().registerValue(
+    VizType.Line,
+    (formData: QueryFormData) => buildQueryContext(formData),
+  );
+
+  return expect(
+    chartClient.loadChartData({
+      sliceId: chartDataSliceId,
+    }),
+  ).resolves.toEqual({
+    annotationData: {},
+    datasource: {
+      name: 'transactions',
+      schema: 'staging',
+    },
+    formData: {
+      granularity: 'minute',
+      viz_type: VizType.Line,
+      datasource: '1__table',
+      color: 'living-coral',
+    },
+    queriesData: [
+      {
         lorem: 'ipsum',
         dolor: 'sit',
         amet: true,
-      });
-
-      getChartMetadataRegistry().registerValue(
-        VizType.Line,
-        new ChartMetadata({ name: 'Line', thumbnail: '.gif' }),
-      );
-
-      getChartBuildQueryRegistry().registerValue(
-        VizType.Line,
-        (formData: QueryFormData) => buildQueryContext(formData),
-      );
-
-      return expect(
-        chartClient.loadChartData({
-          sliceId,
-        }),
-      ).resolves.toEqual({
-        annotationData: {},
-        datasource: {
-          name: 'transactions',
-          schema: 'staging',
-        },
-        formData: {
-          granularity: 'minute',
-          viz_type: VizType.Line,
-          datasource: '1__table',
-          color: 'living-coral',
-        },
-        queriesData: [
-          {
-            lorem: 'ipsum',
-            dolor: 'sit',
-            amet: true,
-          },
-        ],
-      });
-    });
+      },
+    ],
   });
 });

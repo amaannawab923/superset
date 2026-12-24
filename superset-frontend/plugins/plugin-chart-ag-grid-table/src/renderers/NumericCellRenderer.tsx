@@ -16,10 +16,24 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { styled, useTheme } from '@apache-superset/core/ui';
+import {
+  styled,
+  useTheme,
+  type SupersetTheme,
+} from '@apache-superset/core/theme';
+import { colord, extend } from 'colord';
+import namesPlugin from 'colord/plugins/names';
+import {
+  ColorFormatters,
+  ColorSchemeEnum,
+  comparesNumerically,
+  parseNumericValue,
+} from '@superset-ui/chart-controls';
+import { DataRecord, forceHexAlpha } from '@superset-ui/core';
 import { CustomCellRendererProps } from '@superset-ui/core/components/ThemedAgGridReact';
-import { BasicColorFormatterType, InputColumn } from '../types';
-import { useIsDark } from '../utils/useTableTheme';
+import { BasicColorFormatterType, InputColumn, ValueRange } from '../types';
+import getRowBasicColorFormatter from '../utils/getRowBasicColorFormatter';
+import { getRuleSourceValue } from '../utils/mainComparison';
 
 const StyledTotalCell = styled.div`
   ${() => `
@@ -27,11 +41,21 @@ const StyledTotalCell = styled.div`
   `}
 `;
 
+// `align` originates from the chart's stored column_config
+// (col.config.horizontalAlign), which can be set to an arbitrary string via
+// a direct chart-params API write. Emotion compiles interpolated strings as
+// CSS source, so the value must be clamped to a closed set of keywords
+// before it reaches the stylesheet — never interpolated raw.
+const ALLOWED_ALIGN_VALUES = new Set(['left', 'right', 'center']);
+
+const safeAlign = (align?: string) =>
+  align && ALLOWED_ALIGN_VALUES.has(align) ? align : 'left';
+
 const CellContainer = styled.div<{ backgroundColor?: string; align?: string }>`
   display: flex;
   background-color: ${({ backgroundColor }) =>
     backgroundColor || 'transparent'};
-  justify-content: ${({ align }) => align || 'left'};
+  justify-content: ${({ align }) => safeAlign(align)};
 `;
 
 const ArrowContainer = styled.div<{ arrowColor?: string }>`
@@ -53,8 +77,6 @@ const Bar = styled.div<{
   z-index: 1;
 `;
 
-type ValueRange = [number, number];
-
 /**
  * Cell background width calculation for horizontal bar chart
  */
@@ -64,7 +86,7 @@ function cellWidth({
   alignPositiveNegative,
 }: {
   value: number;
-  valueRange: ValueRange;
+  valueRange: [number, number];
   alignPositiveNegative: boolean;
 }) {
   const [minValue, maxValue] = valueRange;
@@ -89,7 +111,7 @@ function cellOffset({
   alignPositiveNegative,
 }: {
   value: number;
-  valueRange: ValueRange;
+  valueRange: [number, number];
   alignPositiveNegative: boolean;
 }) {
   if (alignPositiveNegative) {
@@ -102,27 +124,81 @@ function cellOffset({
   return Math.round((Math.min(negExtent + value, negExtent) / tot) * 100);
 }
 
+// Theme tokens may be named CSS colors
+extend([namesPlugin]);
+
+// 0x50 / 0xff, the tint the `${color}50` hex suffix gave
+const CELL_BAR_ALPHA = 0x50 / 0xff;
+
 /**
  * Cell background color calculation for horizontal bar chart
  */
 function cellBackground({
   value,
   colorPositiveNegative = false,
-  isDarkTheme = false,
   theme,
 }: {
   value: number;
   colorPositiveNegative: boolean;
-  isDarkTheme: boolean;
-  theme: any;
+  theme: SupersetTheme;
 }) {
   if (!colorPositiveNegative) {
     return 'transparent'; // Use transparent background when colorPositiveNegative is false
   }
 
-  const r = value < 0 ? 150 : 0;
-  const g = value >= 0 ? 150 : 0;
-  return `rgba(${r},${g},0,0.2)`;
+  // Same theme colors and tint as the classic table chart's bars. colord
+  // accepts any CSS color token, where a hex alpha suffix needs a 6-digit hex.
+  return colord(value < 0 ? theme.colorError : theme.colorSuccess)
+    .alpha(CELL_BAR_ALPHA)
+    .toRgbString();
+}
+
+/**
+ * The color a "Cell bars" conditional-formatting rule paints this cell with,
+ * or undefined when no rule matches it. Later rules win, as they do for
+ * background and text color rules.
+ */
+function cellBarRuleColor(
+  formatters: ColorFormatters | undefined,
+  value: unknown,
+  row: DataRecord | undefined,
+) {
+  let color: string | undefined;
+  formatters?.forEach(formatter => {
+    let result: string | undefined;
+    if (formatter.getColorFromRow) {
+      result = row ? formatter.getColorFromRow(row) : undefined;
+    } else {
+      // A rule whose formatting target is another column reads its own
+      // (source) column's value from the row.
+      let valueToFormat = formatter.columnFormatting
+        ? getRuleSourceValue(row, formatter.column)
+        : value;
+      if (comparesNumerically(formatter)) {
+        valueToFormat = parseNumericValue(valueToFormat) ?? valueToFormat;
+      }
+      result =
+        valueToFormat || valueToFormat === 0
+          ? formatter.getColorFromValue(valueToFormat as number)
+          : undefined;
+    }
+    if (result) color = result;
+  });
+  return color;
+}
+
+/**
+ * Map a time-comparison arrow color (a ColorSchemeEnum value) to the theme's
+ * success / error color, so it reads in both light and dark mode.
+ */
+function themeArrowColor(arrowColor: string | undefined, theme: SupersetTheme) {
+  if (arrowColor === ColorSchemeEnum.Green) {
+    return theme.colorSuccess;
+  }
+  if (arrowColor === ColorSchemeEnum.Red) {
+    return theme.colorError;
+  }
+  return '';
 }
 
 export const NumericCellRenderer = (
@@ -134,7 +210,9 @@ export const NumericCellRenderer = (
     basicColorFormatters: {
       [Key: string]: BasicColorFormatterType;
     }[];
-    valueRange: any;
+    valueRange: ValueRange;
+    cellBarFormatters?: ColorFormatters;
+    cellBarValueRange?: ValueRange;
     alignPositiveNegative: boolean;
     colorPositiveNegative: boolean;
   },
@@ -147,12 +225,12 @@ export const NumericCellRenderer = (
     col,
     basicColorFormatters,
     valueRange,
+    cellBarFormatters,
+    cellBarValueRange,
     alignPositiveNegative,
     colorPositiveNegative,
   } = params;
-
-  const isDarkTheme = useIsDark();
-  const theme = !colorPositiveNegative ? null : useTheme();
+  const theme = useTheme();
 
   if (node?.rowPinned === 'bottom') {
     return <StyledTotalCell>{valueFormatted ?? value}</StyledTotalCell>;
@@ -161,17 +239,52 @@ export const NumericCellRenderer = (
   let arrow = '';
   let arrowColor = '';
   if (hasBasicColorFormatters && col?.metricName) {
-    arrow =
-      basicColorFormatters?.[node?.rowIndex as number]?.[col.metricName]
-        ?.mainArrow;
-    arrowColor =
-      basicColorFormatters?.[node?.rowIndex as number]?.[
-        col.metricName
-      ]?.arrowColor?.toLowerCase();
+    const rowFormatter = getRowBasicColorFormatter(
+      node,
+      node?.rowIndex,
+      basicColorFormatters,
+    )?.[col.metricName];
+    arrow = rowFormatter?.mainArrow ?? '';
+    arrowColor = themeArrowColor(rowFormatter?.arrowColor, theme);
   }
 
   const alignment =
     col?.config?.horizontalAlign || (col?.isNumeric ? 'right' : 'left');
+
+  // A "Cell bars" rule is decided per cell: it can match some cells of a
+  // column and not others. A matching cell with no numeric reading (null,
+  // or text such as "N/A") has no magnitude, so it draws no bar.
+  if (cellBarFormatters?.length && cellBarValueRange) {
+    const ruleColor = cellBarRuleColor(cellBarFormatters, value, node?.data);
+    const numericValue = parseNumericValue(value);
+    if (ruleColor && numericValue !== undefined) {
+      return (
+        <div>
+          <Bar
+            offset={cellOffset({
+              value: numericValue,
+              valueRange: cellBarValueRange,
+              alignPositiveNegative,
+            })}
+            percentage={cellWidth({
+              value: numericValue,
+              valueRange: cellBarValueRange,
+              alignPositiveNegative,
+            })}
+            background={forceHexAlpha(ruleColor)}
+          />
+          {arrow ? (
+            <CellContainer align={alignment}>
+              <ArrowContainer arrowColor={arrowColor}>{arrow}</ArrowContainer>
+              <div>{valueFormatted ?? value}</div>
+            </CellContainer>
+          ) : (
+            (valueFormatted ?? value)
+          )}
+        </div>
+      );
+    }
+  }
 
   if (!valueRange) {
     return (
@@ -197,7 +310,6 @@ export const NumericCellRenderer = (
   const background = cellBackground({
     value: value as number,
     colorPositiveNegative,
-    isDarkTheme,
     theme,
   });
 

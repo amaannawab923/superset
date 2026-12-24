@@ -16,44 +16,81 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useState, useCallback } from 'react';
-import { t } from '@superset-ui/core';
+import { useState, useCallback, useMemo } from 'react';
+import { styled } from '@apache-superset/core/theme';
+import { GridTable } from 'src/components/GridTable';
+import { GridSize } from 'src/components/GridTable/constants';
 import {
-  TableView,
-  TableSize,
-  EmptyWrapperType,
-} from '@superset-ui/core/components';
-import {
-  useFilteredTableData,
-  useTableColumns,
-} from 'src/explore/components/DataTableControl';
+  getResultColumnHeader,
+  useGridColumns,
+  useKeywordFilter,
+  useGridHeight,
+} from './useGridResultTable';
 import { TableControls } from './DataTableControls';
 import { SingleQueryResultPaneProp } from '../types';
+
+const ResultPaneContainer = styled.div`
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+`;
+
+const GridContainer = styled.div`
+  flex: 1;
+  min-height: 0;
+  position: relative;
+`;
+
+const GridSizer = styled.div`
+  position: absolute;
+  inset: 0;
+`;
 
 export const SingleQueryResultPane = ({
   data,
   colnames,
   coltypes,
+  collabels,
   rowcount,
   datasourceId,
-  dataSize = 50,
-  isVisible,
   canDownload,
+  columnDisplayNames,
+  labelMap,
+  rowLimit,
+  rowLimitOptions,
+  effectiveRowLimit,
+  limitReachedMessage,
+  onRowLimitChange,
+  onDownloadCSV,
+  onDownloadXLSX,
+  onReload,
 }: SingleQueryResultPaneProp) => {
   const [filterText, setFilterText] = useState('');
+  const { gridHeight, measuredRef } = useGridHeight();
 
-  // this is to preserve the order of the columns, even if there are integer values,
-  // while also only grabbing the first column's keys
-  const columns = useTableColumns(
+  const columns = useGridColumns(
     colnames,
     coltypes,
+    collabels,
     data,
-    datasourceId,
-    isVisible,
-    {}, // moreConfig
-    true, // allowHTML
+    columnDisplayNames,
+    labelMap,
   );
-  const filteredData = useFilteredTableData(filterText, data);
+  const columnLabels = useMemo(
+    () =>
+      colnames.map((colname, index) =>
+        getResultColumnHeader(
+          colname,
+          index,
+          collabels,
+          columnDisplayNames,
+          labelMap,
+        ),
+      ),
+    [colnames, collabels, columnDisplayNames, labelMap],
+  );
+  const keywordFilter = useKeywordFilter(filterText);
 
   const handleInputChange = useCallback(
     (input: string) => setFilterText(input),
@@ -61,29 +98,39 @@ export const SingleQueryResultPane = ({
   );
 
   return (
-    <>
+    <ResultPaneContainer>
       <TableControls
-        data={filteredData}
+        data={data}
         columnNames={colnames}
+        columnLabels={columnLabels}
         columnTypes={coltypes}
         rowcount={rowcount}
         datasourceId={datasourceId}
         onInputChange={handleInputChange}
+        filterText={filterText}
         isLoading={false}
         canDownload={canDownload}
+        rowLimit={rowLimit}
+        rowLimitOptions={rowLimitOptions}
+        effectiveRowLimit={effectiveRowLimit}
+        limitReachedMessage={limitReachedMessage}
+        onRowLimitChange={onRowLimitChange}
+        onDownloadCSV={onDownloadCSV}
+        onDownloadXLSX={onDownloadXLSX}
+        onReload={onReload}
       />
-      <TableView
-        columns={columns}
-        size={TableSize.Small}
-        data={filteredData}
-        pageSize={dataSize}
-        noDataText={t('No results')}
-        emptyWrapperType={EmptyWrapperType.Small}
-        className="table-condensed"
-        isPaginationSticky
-        showRowCount={false}
-        small
-      />
-    </>
+      <GridContainer>
+        <GridSizer ref={measuredRef}>
+          <GridTable
+            data={data}
+            columns={columns}
+            height={gridHeight}
+            size={GridSize.Small}
+            externalFilter={keywordFilter}
+            showRowNumber
+          />
+        </GridSizer>
+      </GridContainer>
+    </ResultPaneContainer>
   );
 };

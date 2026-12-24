@@ -17,10 +17,11 @@
  * under the License.
  */
 
-import { useCallback, useMemo, useState } from 'react';
+import { ReactNode, useCallback, useMemo, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { t } from '@superset-ui/core';
-import { styled, useTheme, css } from '@apache-superset/core/ui';
+import type { AppDispatch } from 'src/views/store';
+import { t } from '@apache-superset/core/translation';
+import { styled, useTheme, css } from '@apache-superset/core/theme';
 import { MenuProps } from '@superset-ui/core/components/Menu';
 import { FilterBarOrientation, RootState } from 'src/dashboard/types';
 import {
@@ -33,10 +34,8 @@ import { Space } from '@superset-ui/core/components/Space';
 import { clearDataMaskState } from 'src/dataMask/actions';
 import { useFilters } from 'src/dashboard/components/nativeFilters/FilterBar/state';
 import { useFilterConfigModal } from 'src/dashboard/components/nativeFilters/FilterBar/FilterConfigurationLink/useFilterConfigModal';
-import { useChartCustomizationModal } from '../../ChartCustomization/useChartCustomizationModal';
-import ChartCustomizationModal from '../../ChartCustomization/ChartCustomizationModal';
 import { useCrossFiltersScopingModal } from '../CrossFilters/ScopingModal/useCrossFiltersScopingModal';
-import FilterConfigurationLink from '../FilterConfigurationLink';
+import MemoizedFilterConfigurationLink from '../FilterConfigurationLink';
 
 type SelectedKey = FilterBarOrientation | string | number;
 
@@ -58,9 +57,26 @@ const CHART_CUSTOMIZATION_MENU_KEY = 'chart-customization-menu-key';
 const isOrientation = (o: SelectedKey): o is FilterBarOrientation =>
   o === FilterBarOrientation.Vertical || o === FilterBarOrientation.Horizontal;
 
-const FilterBarSettings = () => {
+const renderSettingsPopup = (menu: ReactNode) => (
+  <div
+    css={css`
+      .filter-bar-orientation-submenu.ant-dropdown-menu-submenu-selected
+        > .ant-dropdown-menu-submenu-title {
+        color: inherit;
+      }
+    `}
+  >
+    {menu}
+  </div>
+);
+
+const FilterBarSettings = ({
+  onRestoreDefaults,
+}: {
+  onRestoreDefaults?: () => void;
+}) => {
   const theme = useTheme();
-  const dispatch = useDispatch();
+  const dispatch = useDispatch<AppDispatch>();
   const isCrossFiltersEnabled = useSelector<RootState, boolean>(
     ({ dashboardInfo }) => dashboardInfo.crossFiltersEnabled,
   );
@@ -82,25 +98,16 @@ const FilterBarSettings = () => {
     ({ dashboardInfo }) => dashboardInfo.id,
   );
 
-  const {
-    isOpen: isChartCustomizationModalOpen,
-    dashboardId: chartCustomizationDashboardId,
-    chartId: chartCustomizationChartId,
-    openChartCustomizationModal,
-    closeChartCustomizationModal,
-    handleSave: handleChartCustomizationSave,
-  } = useChartCustomizationModal();
-
   const [openScopingModal, scopingModal] = useCrossFiltersScopingModal();
 
   const { openFilterConfigModal, FilterConfigModalComponent } =
     useFilterConfigModal({
-      createNewOnOpen: filterValues.length === 0,
+      createNewOnOpen: false,
       dashboardId,
     });
 
   const updateCrossFiltersSetting = useCallback(
-    async isEnabled => {
+    async (isEnabled: boolean) => {
       if (!isEnabled) {
         dispatch(clearDataMaskState());
       }
@@ -148,7 +155,7 @@ const FilterBarSettings = () => {
       } else if (selectedKey === ADD_EDIT_FILTERS_MENU_KEY) {
         openFilterConfigModal();
       } else if (selectedKey === CHART_CUSTOMIZATION_MENU_KEY) {
-        openChartCustomizationModal();
+        openFilterConfigModal();
       }
     },
     [
@@ -156,7 +163,6 @@ const FilterBarSettings = () => {
       toggleCrossFiltering,
       toggleFilterBarOrientation,
       openFilterConfigModal,
-      openChartCustomizationModal,
     ],
   );
 
@@ -182,9 +188,9 @@ const FilterBarSettings = () => {
       items.push({
         key: ADD_EDIT_FILTERS_MENU_KEY,
         label: (
-          <FilterConfigurationLink>
-            {t('Add or edit filters')}
-          </FilterConfigurationLink>
+          <MemoizedFilterConfigurationLink>
+            {t('Add or edit filters and controls')}
+          </MemoizedFilterConfigurationLink>
         ),
       });
       if (canEdit) {
@@ -202,10 +208,6 @@ const FilterBarSettings = () => {
       });
       items.push({ type: 'divider' });
     }
-    items.push({
-      key: CHART_CUSTOMIZATION_MENU_KEY,
-      label: t('Chart customization'),
-    });
     if (canEdit) {
       items.push({
         key: 'placement',
@@ -222,7 +224,7 @@ const FilterBarSettings = () => {
                   <Icons.CheckOutlined
                     iconColor={theme.colorPrimary}
                     iconSize="m"
-                    aria-label="check"
+                    aria-label={t('Selected')}
                   />
                 )}
               </Space>
@@ -240,7 +242,7 @@ const FilterBarSettings = () => {
                     css={css`
                       vertical-align: middle;
                     `}
-                    aria-label="check"
+                    aria-label={t('Selected')}
                   />
                 )}
               </Space>
@@ -249,16 +251,24 @@ const FilterBarSettings = () => {
         ],
       });
     }
+    if (onRestoreDefaults) {
+      items.push({
+        key: 'restore-default-values',
+        label: t('Restore default values'),
+        onClick: onRestoreDefaults,
+      });
+    }
     return items;
   }, [
     selectedFilterBarOrientation,
+    onRestoreDefaults,
     canEdit,
     crossFiltersMenuItem,
     dashboardId,
     filterValues,
   ]);
 
-  if (!menuItems.length || !canEdit) {
+  if (!menuItems.length) {
     return null;
   }
 
@@ -271,18 +281,7 @@ const FilterBarSettings = () => {
           selectedKeys: [selectedFilterBarOrientation],
         }}
         trigger={['click']}
-        popupRender={menu => (
-          <div
-            css={css`
-              .filter-bar-orientation-submenu.ant-dropdown-menu-submenu-selected
-                > .ant-dropdown-menu-submenu-title {
-                color: inherit;
-              }
-            `}
-          >
-            {menu}
-          </div>
-        )}
+        popupRender={renderSettingsPopup}
       >
         <Button
           buttonStyle="link"
@@ -299,15 +298,6 @@ const FilterBarSettings = () => {
       </Dropdown>
       {scopingModal}
       {FilterConfigModalComponent}
-      {isChartCustomizationModalOpen && (
-        <ChartCustomizationModal
-          isOpen={isChartCustomizationModalOpen}
-          dashboardId={chartCustomizationDashboardId}
-          chartId={chartCustomizationChartId}
-          onCancel={closeChartCustomizationModal}
-          onSave={handleChartCustomizationSave}
-        />
-      )}
     </>
   );
 };

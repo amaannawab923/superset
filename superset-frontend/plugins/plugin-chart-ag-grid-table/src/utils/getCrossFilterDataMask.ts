@@ -20,18 +20,103 @@
 import {
   DataRecordFilters,
   DataRecordValue,
+  DateWithFormatter,
   DTTM_ALIAS,
   ensureIsArray,
   TimeGranularity,
 } from '@superset-ui/core';
+
+/**
+ * The value a cross-filter sends for a cell value. Dates go out as epoch
+ * milliseconds. A temporal column whose values come back as epoch strings
+ * (e.g. "1585932584140") sends them as numbers, so the receiving chart
+ * compares against a timestamp rather than a string it can't parse.
+ */
+export const getCrossFilterValue = (
+  value: DataRecordValue,
+  isTemporal?: boolean,
+): DataRecordValue => {
+  const input = value instanceof DateWithFormatter ? value.input : value;
+  if (
+    isTemporal &&
+    typeof input === 'string' &&
+    input.trim() !== '' &&
+    Number.isFinite(Number(input))
+  ) {
+    return Number(input);
+  }
+  if (value instanceof Date) {
+    return value.getTime();
+  }
+  return value;
+};
 
 type GetCrossFilterDataMaskProps = {
   key: string;
   value: DataRecordValue;
   filters?: DataRecordFilters;
   timeGrain?: TimeGranularity;
+  grainColumns?: ReadonlySet<string>;
   isActiveFilterValue: (key: string, val: DataRecordValue) => boolean;
   timestampFormatter: (value: DataRecordValue) => string;
+  isTemporalColumn?: (key: string) => boolean;
+};
+
+type BuildSelectionCrossFilterProps = {
+  key: string;
+  values: DataRecordValue[];
+  timeGrain?: TimeGranularity;
+  grainColumns?: ReadonlySet<string>;
+  timestampFormatter: (value: DataRecordValue) => string;
+  isTemporalColumn?: (key: string) => boolean;
+};
+
+export const buildSelectionCrossFilterDataMask = ({
+  key,
+  values,
+  timeGrain,
+  grainColumns,
+  timestampFormatter,
+  isTemporalColumn,
+}: BuildSelectionCrossFilterProps) => {
+  if (values.length === 0) {
+    return {
+      dataMask: {
+        extraFormData: { filters: [] },
+        filterState: { label: null, value: null, filters: null },
+      },
+    };
+  }
+
+  const updatedFilters: DataRecordFilters = { [key]: values };
+  const isTimestamp = key === DTTM_ALIAS;
+  const label = values
+    .map(v => (isTimestamp ? timestampFormatter(v) : v))
+    .join(', ');
+
+  return {
+    dataMask: {
+      extraFormData: {
+        filters: [
+          {
+            col: key,
+            op: 'IN' as const,
+            val: values.map(el =>
+              getCrossFilterValue(el, isTemporalColumn?.(key))!,
+            ),
+            ...(grainColumns?.has(key) && timeGrain
+              ? { grain: timeGrain }
+              : {}),
+          },
+        ],
+      },
+      filterState: {
+        label,
+        value: [values],
+        filters: updatedFilters,
+      },
+    },
+  };
 };
 
 export const getCrossFilterDataMask = ({
@@ -39,8 +124,10 @@ export const getCrossFilterDataMask = ({
   value,
   filters,
   timeGrain,
+  grainColumns,
   isActiveFilterValue,
   timestampFormatter,
+  isTemporalColumn,
 }: GetCrossFilterDataMaskProps) => {
   let updatedFilters = { ...filters };
   if (filters && isActiveFilterValue(key, value)) {
@@ -84,8 +171,12 @@ export const getCrossFilterDataMask = ({
                 return {
                   col,
                   op: 'IN' as const,
-                  val: val.map(el => (el instanceof Date ? el.getTime() : el!)),
-                  grain: col === DTTM_ALIAS ? timeGrain : undefined,
+                  val: val.map(el =>
+                    getCrossFilterValue(el, isTemporalColumn?.(col))!,
+                  ),
+                  ...(grainColumns?.has(col) && timeGrain
+                    ? { grain: timeGrain }
+                    : {}),
                 };
               }),
       },

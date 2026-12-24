@@ -20,31 +20,143 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from re import Pattern
-from typing import Any, TYPE_CHECKING, TypedDict
+from typing import Any, Callable, cast, Literal, TYPE_CHECKING, TypedDict
 
+import sqlalchemy as sa
 from apispec import APISpec
 from apispec.ext.marshmallow import MarshmallowPlugin
 from flask import current_app as app
 from flask_babel import gettext as __
 from marshmallow import fields, Schema
-from sqlalchemy import types
+from sqlalchemy import text, types
 from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.engine.url import URL
+from sqlalchemy.sql.elements import ColumnElement
 
 from superset.constants import TimeGrain
-from superset.databases.utils import make_url_safe
-from superset.db_engine_specs.base import BaseEngineSpec, LimitMethod
+from superset.databases.utils import (
+    get_columns_metadata,
+    get_indexes_metadata,
+    get_keys_metadata,
+    make_url_safe,
+)
+from superset.db_engine_specs.base import BaseEngineSpec, DatabaseCategory
 from superset.errors import ErrorLevel, SupersetError, SupersetErrorType
 from superset.utils.core import GenericDataType, get_user_agent, QuerySource
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from sqlalchemy.engine import Row
+
+    from superset.databases.schemas import (
+        TableMetadataForeignKeysIndexesResponse,
+        TableMetadataPrimaryKeyResponse,
+        TableMetadataResponse,
+    )
     from superset.models.core import Database
+    from superset.sql.parse import Partition, Table
 
 
 COLUMN_DOES_NOT_EXIST_REGEX = re.compile("no such column: (?P<column_name>.+)")
 DEFAULT_ACCESS_TOKEN_URL = (
     "https://app.motherduck.com/token-request?appName=Superset&close=y"  # noqa: S105
 )
+
+
+def _split_listed_schema(schema: str | None) -> tuple[str | None, str | None]:
+    """
+    Split a schema listed as ``catalog.schema`` into its catalog and schema,
+    unquoted. duckdb-engine lists schemas that way, quoting either part when
+    it needs it (``"Keys".main`` gives ``("Keys", "main")``). Any other schema
+    gives no catalog and the schema as is.
+    """
+    if schema and "." in schema:
+        catalog, schema = (part.strip('"') for part in schema.split(".", 1))
+        return catalog, schema
+    return None, schema
+
+
+def _query_constraints(
+    database: Database,
+    table: Table,
+    constraint_type: Literal["PRIMARY KEY", "FOREIGN KEY"],
+) -> Sequence[Row[Any]]:
+    """
+    Return the rows of DuckDB's ``duckdb_constraints()`` catalog function for
+    the constraints of ``constraint_type`` on ``table``.
+
+    SQLAlchemy's primary/foreign key reflection is not used because
+    duckdb-engine inherits it from the PostgreSQL dialect, which casts to
+    ``REGCLASS``, a type DuckDB does not have
+    (https://github.com/Mause/duckdb_engine/issues/1405).
+    """
+    query = text(
+        """
+        SELECT constraint_name, constraint_column_names,
+               referenced_table, referenced_column_names
+        FROM duckdb_constraints()
+        WHERE constraint_type = :constraint_type
+          AND table_name = :table_name
+          AND schema_name = COALESCE(:schema, current_schema())
+          AND database_name = COALESCE(:catalog, current_database())
+        ORDER BY constraint_index
+        """
+    )
+    listed_catalog, schema = _split_listed_schema(table.schema)
+    catalog = listed_catalog or table.catalog
+    params = {
+        "constraint_type": constraint_type,
+        "table_name": table.table,
+        "schema": schema,
+        "catalog": catalog,
+    }
+    with database.get_sqla_engine(catalog=table.catalog, schema=table.schema) as engine:
+        with engine.connect() as conn:
+            return conn.execute(query, params).fetchall()
+
+
+def get_pk_constraint(database: Database, table: Table) -> dict[str, Any]:
+    """
+    Return the primary key of ``table`` in the table metadata response shape:
+    ``name``, ``column_names`` and ``type`` (``"pk"``). A table without a
+    primary key gives ``{"name": None, "column_names": []}``.
+    """
+    rows = _query_constraints(database, table, "PRIMARY KEY")
+    if not rows:
+        return {"name": None, "column_names": []}
+    name, columns, _, _ = rows[0]
+    return {"name": name, "column_names": list(columns), "type": "pk"}
+
+
+def get_fk_constraint(
+    database: Database, table: Table
+) -> list[TableMetadataForeignKeysIndexesResponse]:
+    """
+    Return the foreign keys of ``table`` in the table metadata response shape,
+    with ``type`` ``"fk"``.
+
+    ``duckdb_constraints()`` does not report the referenced table's schema,
+    so ``referred_schema`` is the schema of ``table``; DuckDB does not allow
+    a foreign key to reference a table in another schema. A schema listed as
+    ``catalog.schema`` gives just the schema, unquoted (``main``).
+    """
+    _, referred_schema = _split_listed_schema(table.schema)
+    foreign_keys = [
+        {
+            "name": name,
+            "column_names": list(columns),
+            "referred_schema": referred_schema,
+            "referred_table": referred_table,
+            "referred_columns": list(referred_columns),
+            "options": {},
+            "type": "fk",
+        }
+        for name, columns, referred_table, referred_columns in _query_constraints(
+            database, table, "FOREIGN KEY"
+        )
+    ]
+    return cast("list[TableMetadataForeignKeysIndexesResponse]", foreign_keys)
 
 
 # schema for adding a database by providing parameters instead of the
@@ -125,7 +237,11 @@ class DuckDBParametersMixin:
         ):
             return MotherDuckEngineSpec.build_sqlalchemy_uri(parameters)
 
-        return str(URL(drivername=cls.engine, database=database, query=query))
+        # SQLAlchemy 2.0 made URL a strict NamedTuple - the raw URL(...)
+        # constructor now requires username/password/host/port to be passed
+        # explicitly (they used to default to None). URL.create() keeps
+        # those optional, matching the pre-2.0 URL(...) behavior used here.
+        return str(URL.create(drivername=cls.engine, database=database, query=query))
 
     @classmethod
     def get_parameters_from_uri(  # pylint: disable=unused-argument
@@ -198,6 +314,66 @@ class DuckDBEngineSpec(DuckDBParametersMixin, BaseEngineSpec):
     sqlalchemy_uri_placeholder = "duckdb:////path/to/duck.db"
     supports_multivalues_insert = True
 
+    # Verified against a live duckdb instance (in-process, no server needed),
+    # including under GROUPING SETS: the grand total correctly reflects every
+    # row, not an aggregate-of-aggregates. STDDEV_SAMP/VAR_SAMP values match
+    # postgres/mysql exactly for the same inputs; MEDIAN matches postgres
+    # (mysql has no native MEDIAN to compare against). Inherited by
+    # MotherDuckEngineSpec.
+    _extended_aggregations: dict[str, Callable[[ColumnElement], ColumnElement]] = {
+        "MEDIAN": sa.func.median,
+        "STDDEV_SAMP": sa.func.stddev_samp,
+        "VAR_SAMP": sa.func.var_samp,
+    }
+
+    metadata = {
+        "description": (
+            "DuckDB is an in-process OLAP database designed for fast "
+            "analytical queries on local data. Supports CSV, Parquet, JSON, "
+            "and many other file formats."
+        ),
+        "logo": "duckdb.png",
+        "homepage_url": "https://duckdb.org/",
+        "categories": [
+            DatabaseCategory.ANALYTICAL_DATABASES,
+            DatabaseCategory.OPEN_SOURCE,
+        ],
+        "pypi_packages": ["duckdb-engine"],
+        "connection_string": "duckdb:////path/to/duck.db",
+        "drivers": [
+            {
+                "name": "duckdb-engine",
+                "pypi_package": "duckdb-engine",
+                "connection_string": "duckdb:////path/to/duck.db",
+                "is_recommended": True,
+            },
+        ],
+        "notes": (
+            "DuckDB supports both local file and in-memory databases. "
+            "Use `:memory:` for in-memory database."
+        ),
+        "compatible_databases": [
+            {
+                "name": "MotherDuck",
+                "description": (
+                    "MotherDuck is a serverless cloud analytics platform "
+                    "built on DuckDB, offering collaborative data sharing "
+                    "and cloud-native scalability."
+                ),
+                "logo": "motherduck.png",
+                "homepage_url": "https://motherduck.com/",
+                "pypi_packages": ["duckdb", "duckdb-engine"],
+                "connection_string": "duckdb:///md:{database}?motherduck_token={token}",
+                "parameters": {
+                    "database": "MotherDuck database name",
+                    "motherduck_token": "Service token from MotherDuck dashboard",
+                },
+                "notes": "Cloud-hosted DuckDB with collaboration features.",
+                "categories": [DatabaseCategory.HOSTED_OPEN_SOURCE],
+            },
+        ],
+    }
+
     # DuckDB-specific column type mappings to ensure float/double types are recognized
     column_type_mappings = (
         (
@@ -231,6 +407,10 @@ class DuckDBEngineSpec(DuckDBParametersMixin, BaseEngineSpec):
         None: "{col}",
         TimeGrain.SECOND: "DATE_TRUNC('second', {col})",
         TimeGrain.MINUTE: "DATE_TRUNC('minute', {col})",
+        TimeGrain.FIVE_MINUTES: "TIME_BUCKET(INTERVAL 5 MINUTE, {col})",
+        TimeGrain.TEN_MINUTES: "TIME_BUCKET(INTERVAL 10 MINUTE, {col})",
+        TimeGrain.FIFTEEN_MINUTES: "TIME_BUCKET(INTERVAL 15 MINUTE, {col})",
+        TimeGrain.THIRTY_MINUTES: "TIME_BUCKET(INTERVAL 30 MINUTE, {col})",
         TimeGrain.HOUR: "DATE_TRUNC('hour', {col})",
         TimeGrain.DAY: "DATE_TRUNC('day', {col})",
         TimeGrain.WEEK: "DATE_TRUNC('week', {col})",
@@ -249,7 +429,7 @@ class DuckDBEngineSpec(DuckDBParametersMixin, BaseEngineSpec):
 
     @classmethod
     def epoch_to_dttm(cls) -> str:
-        return "datetime({col}, 'unixepoch')"
+        return "(TIMESTAMP 'epoch' + to_seconds({col}))"
 
     @classmethod
     def convert_dttm(
@@ -262,37 +442,50 @@ class DuckDBEngineSpec(DuckDBParametersMixin, BaseEngineSpec):
         return None
 
     @classmethod
-    def fetch_data(cls, cursor: Any, limit: int | None = None) -> list[tuple[Any, ...]]:
+    def register_engine_events(cls, engine: sa.Engine) -> None:
+        # duckdb-engine subclasses the psycopg2 PostgreSQL dialect, whose
+        # class-level _backslash_escapes default is True. Unlike PostgreSQL,
+        # DuckDB never runs the _set_backslash_escapes probe (there is no
+        # standard_conforming_strings knob), so every literal compiled with
+        # literal_binds doubles its backslashes: a filter value like
+        # name\email is rendered as 'name\\email', which DuckDB reads as a
+        # literal double backslash and the query silently matches zero rows.
+        # DuckDB has no escape character at all, so the flag is simply wrong.
+        engine.dialect._backslash_escapes = False
+
+    @classmethod
+    def get_table_metadata(
+        cls,
+        database: Database,
+        table: Table,
+        partition: Partition | None = None,
+    ) -> TableMetadataResponse:
         """
-        Override fetch_data to work around duckdb-engine cursor.description bug.
-
-        The duckdb-engine SQLAlchemy driver has a bug where cursor.description
-        becomes None after calling fetchall(), even though the native DuckDB cursor
-        preserves this information correctly.
-
-        See: https://github.com/Mause/duckdb_engine/issues/1322
-
-        This method captures the cursor description before fetchall() and restores
-        it afterward to prevent downstream processing failures.
+        Same payload as ``superset.databases.utils.get_table_metadata``, but
+        the primary and foreign keys are read with ``get_pk_constraint`` and
+        ``get_fk_constraint`` instead
+        of SQLAlchemy's inspector, which fails on DuckDB.
         """
-        # Capture description BEFORE fetchall() invalidates it
-        description = cursor.description
-
-        # Execute fetchall() (which will clear cursor.description in duckdb-engine)
-        if cls.arraysize:
-            cursor.arraysize = cls.arraysize
-        try:
-            if cls.limit_method == LimitMethod.FETCH_MANY and limit:
-                data = cursor.fetchmany(limit)
-            else:
-                data = cursor.fetchall()
-        except Exception as ex:
-            raise cls.get_dbapi_mapped_exception(ex) from ex
-
-        # Restore the captured description for downstream processing
-        cursor.description = description
-
-        return data
+        columns = database.get_columns(table)
+        primary_key = get_pk_constraint(database, table)
+        foreign_keys = get_fk_constraint(database, table)
+        indexes = get_indexes_metadata(database, table)
+        keys = get_keys_metadata(primary_key, foreign_keys, indexes)
+        return {
+            "name": table.table,
+            "columns": get_columns_metadata(columns, keys),
+            "selectStar": database.select_star(
+                table,
+                show_cols=bool(columns),
+                indent=True,
+                cols=columns,
+                latest_partition=True,
+            ),
+            "primaryKey": cast("TableMetadataPrimaryKeyResponse", primary_key),
+            "foreignKeys": foreign_keys,
+            "indexes": keys,
+            "comment": database.get_table_comment(table),
+        }
 
     @classmethod
     def get_table_names(
@@ -321,11 +514,84 @@ class DuckDBEngineSpec(DuckDBParametersMixin, BaseEngineSpec):
 
         return extra
 
+    @classmethod
+    def impersonate_user(
+        cls,
+        database: Database,
+        username: str | None,
+        user_token: str | None,
+        url: URL,
+        engine_kwargs: dict[str, Any],
+    ) -> tuple[URL, dict[str, Any]]:
+        # duckdb-engine passes a username in the URL to connect() as a kwarg
+        # that duckdb rejects, so it must never survive: neither the one the
+        # base implementation sets (hence never calling it) nor one already
+        # configured in the SQLAlchemy URI.
+        url = url._replace(username=None)
+
+        # Local DuckDB has no user concept. Note that md: databases also
+        # resolve to this spec (spec lookup is by backend name only, and
+        # MotherDuck shares the duckdb:// scheme).
+        if username is None or not (url.database or "").startswith("md:"):
+            return url, engine_kwargs
+
+        # Identify the logged-in user to MotherDuck for per-user session
+        # attribution. The parameter is embedded in the md: path rather than
+        # the SQLAlchemy URL query: the setting must reach MotherDuck at
+        # connection initialization, and duckdb-engine applies unknown URL
+        # query parameters via SET after connecting, which is rejected.
+        # MotherDuck reads path parameter values literally (no URL decoding),
+        # so only the characters structural to the path are escaped.
+        session_name = (
+            username.replace("%", "%25").replace("&", "%26").replace("=", "%3D")
+        )
+        # The impersonated user replaces any session_name configured in the path.
+        base, _, params = url.database.partition("?")
+        kept = [p for p in params.split("&") if p and not p.startswith("session_name=")]
+        query = "&".join([*kept, f"session_name={session_name}"])
+        url = url.set(database=f"{base}?{query}")
+
+        return url, engine_kwargs
+
 
 class MotherDuckEngineSpec(DuckDBEngineSpec):
+    """MotherDuck cloud analytics platform engine spec."""
+
     engine = "motherduck"
     engine_name = "MotherDuck"
     engine_aliases: set[str] = {"duckdb"}
+
+    metadata = {
+        "description": (
+            "MotherDuck is a serverless cloud analytics platform "
+            "built on DuckDB. It combines the simplicity of DuckDB with "
+            "cloud-scale data sharing and collaboration."
+        ),
+        "logo": "motherduck.png",
+        "homepage_url": "https://motherduck.com/",
+        "categories": [
+            DatabaseCategory.ANALYTICAL_DATABASES,
+            DatabaseCategory.CLOUD_DATA_WAREHOUSES,
+            DatabaseCategory.HOSTED_OPEN_SOURCE,
+        ],
+        "pypi_packages": ["duckdb", "duckdb-engine"],
+        "connection_string": "duckdb:///md:{database}?motherduck_token={token}",
+        "parameters": {
+            "database": "MotherDuck database name",
+            "token": "Service token from MotherDuck dashboard",
+        },
+        "docs_url": "https://motherduck.com/docs/getting-started/",
+        "drivers": [
+            {
+                "name": "duckdb-engine",
+                "pypi_package": "duckdb-engine",
+                "connection_string": (
+                    "duckdb:///md:{database}?motherduck_token={token}"
+                ),
+                "is_recommended": True,
+            },
+        ],
+    }
 
     supports_catalog = True
     supports_dynamic_catalog = True
@@ -361,8 +627,14 @@ class MotherDuckEngineSpec(DuckDBEngineSpec):
                 f"Need MotherDuck token to connect to database '{database}'."
             )
 
+        # SQLAlchemy 2.0 made URL a strict NamedTuple - the raw URL(...)
+        # constructor now requires username/password/host/port to be passed
+        # explicitly (they used to default to None). URL.create() keeps
+        # those optional, matching the pre-2.0 URL(...) behavior used here.
         return str(
-            URL(drivername=DuckDBEngineSpec.engine, database=database, query=query)
+            URL.create(
+                drivername=DuckDBEngineSpec.engine, database=database, query=query
+            )
         )
 
     @classmethod
@@ -388,9 +660,10 @@ class MotherDuckEngineSpec(DuckDBEngineSpec):
         database: Database,
         inspector: Inspector,
     ) -> set[str]:
-        return {
-            catalog
-            for (catalog,) in inspector.bind.execute(
-                "SELECT alias FROM MD_ALL_DATABASES() WHERE is_attached;"
-            )
-        }
+        with inspector.engine.connect() as conn:
+            return {
+                catalog
+                for (catalog,) in conn.execute(
+                    text("SELECT alias FROM MD_ALL_DATABASES() WHERE is_attached;")
+                )
+            }

@@ -45,9 +45,12 @@ class TimeRangeAmbiguousError(ValidationError):
         )
 
 
-class TimeRangeParseFailError(ValidationError):
+class TimeRangeParseFailError(ValidationError, ValueError):
+    # Also a ValueError so existing callers that catch the date parser's
+    # ValueError keep handling malformed time ranges.
     def __init__(self, human_readable: str) -> None:
-        super().__init__(
+        ValidationError.__init__(
+            self,
             _(
                 "Cannot parse time string [%(human_readable)s]",
                 human_readable=human_readable,
@@ -103,6 +106,19 @@ class DatasourceTypeUpdateRequiredValidationError(ValidationError):
         )
 
 
+class ChartQueryContextDatasourceMismatchValidationError(ValidationError):
+    """
+    Raised when a query-context-only update carries a datasource that does not
+    match the chart's own datasource.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            _("The query context datasource does not match the chart datasource"),
+            field_name="query_context",
+        )
+
+
 class ChartNotFoundError(CommandException):
     message = "Chart not found."
 
@@ -119,8 +135,29 @@ class ChartUpdateFailedError(UpdateFailedError):
     message = _("Chart could not be updated.")
 
 
+class ChartQueryContextBasisChangedError(ChartUpdateFailedError):
+    """
+    Raised when the chart changed after the caller built its query context.
+
+    This is an expected outcome of Explore's background query-context save (for
+    example, two sessions opening the same chart), not a failure to update.
+    """
+
+    message = "Chart changed; reload before retrying."
+
+
 class ChartDeleteFailedError(DeleteFailedError):
     message = _("Charts could not be deleted.")
+
+
+class ChartRestoreFailedError(UpdateFailedError):
+    # Restore semantically clears ``deleted_at``; it is an UPDATE, not a new
+    # row. ``UpdateFailedError`` is the nearest typed middle-tier base in the
+    # codebase. A dedicated ``RestoreFailedError`` in
+    # ``superset/commands/exceptions.py`` would be more precise across the
+    # entity rollouts but lives in already-merged infrastructure (#39977);
+    # introducing it can be a cross-entity follow-up.
+    message = _("Chart could not be restored.")
 
 
 class ChartDeleteFailedReportsExistError(ChartDeleteFailedError):
@@ -137,6 +174,10 @@ class ChartForbiddenError(ForbiddenError):
 
 class ChartDataQueryFailedError(CommandException):
     pass
+
+
+class ChartDataQueryValidationError(ChartDataQueryFailedError):
+    """A chart-data query that failed because the query itself is invalid."""
 
 
 class ChartDataCacheLoadError(CommandException):

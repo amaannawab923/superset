@@ -17,12 +17,13 @@
  * under the License.
  */
 import { FunctionComponent, useState, useEffect, ChangeEvent } from 'react';
-import { t } from '@superset-ui/core';
-import { css, styled } from '@apache-superset/core/ui';
+import { t } from '@apache-superset/core/translation';
+import { css, styled } from '@apache-superset/core/theme';
 import { useSingleViewResource } from 'src/views/CRUD/hooks';
 import { ModalTitleWithIcon } from 'src/components/ModalTitleWithIcon';
 import withToasts from 'src/components/MessageToasts/withToasts';
-import { Input, CssEditor, Modal } from '@superset-ui/core/components';
+import { Input, Modal } from '@superset-ui/core/components';
+import { EditorHost } from 'src/core/editors';
 import { Typography } from '@superset-ui/core/components/Typography';
 import { OnlyKeyWithType } from 'src/utils/types';
 import { TemplateObject } from './types';
@@ -46,7 +47,7 @@ const StyledCssTemplateTitle = styled.div(
   `,
 );
 
-const StyledCssEditor = styled(CssEditor)`
+const StyledEditorHost = styled(EditorHost)`
   ${({ theme }) => css`
     border-radius: ${theme.borderRadius}px;
     border: 1px solid ${theme.colorPrimaryBg};
@@ -82,11 +83,13 @@ const CssTemplateModal: FunctionComponent<CssTemplateModalProps> = ({
   show,
   cssTemplate = null,
 }) => {
-  const [disableSave, setDisableSave] = useState<boolean>(true);
   const [currentCssTemplate, setCurrentCssTemplate] =
     useState<TemplateObject | null>(null);
   const [isHidden, setIsHidden] = useState<boolean>(true);
   const isEditMode = cssTemplate !== null;
+  const disableSave =
+    !currentCssTemplate?.template_name?.trim() ||
+    !currentCssTemplate?.css?.length;
 
   // cssTemplate fetch logic
   const {
@@ -166,17 +169,6 @@ const CssTemplateModal: FunctionComponent<CssTemplateModalProps> = ({
     setCurrentCssTemplate(data);
   };
 
-  const validate = () => {
-    if (
-      currentCssTemplate?.template_name.length &&
-      currentCssTemplate?.css?.length
-    ) {
-      setDisableSave(false);
-    } else {
-      setDisableSave(true);
-    }
-  };
-
   // Initialize
   useEffect(() => {
     if (
@@ -206,14 +198,6 @@ const CssTemplateModal: FunctionComponent<CssTemplateModalProps> = ({
       setCurrentCssTemplate(resource);
     }
   }, [resource]);
-
-  // Validation
-  useEffect(() => {
-    validate();
-  }, [
-    currentCssTemplate ? currentCssTemplate.template_name : '',
-    currentCssTemplate ? currentCssTemplate.css : '',
-  ]);
 
   // Show/hide
   if (isHidden && show) {
@@ -246,11 +230,12 @@ const CssTemplateModal: FunctionComponent<CssTemplateModalProps> = ({
         </Typography.Title>
       </StyledCssTemplateTitle>
       <TemplateContainer>
-        <div className="control-label">
+        <label className="control-label" htmlFor="css-template-name">
           {t('Name')}
           <span className="required">*</span>
-        </div>
+        </label>
         <Input
+          id="css-template-name"
           name="template_name"
           onChange={onTemplateNameChange}
           type="text"
@@ -262,9 +247,12 @@ const CssTemplateModal: FunctionComponent<CssTemplateModalProps> = ({
           {t('css')}
           <span className="required">*</span>
         </div>
-        <StyledCssEditor
+        <StyledEditorHost
+          id="css-template-editor"
           onChange={onCssChange}
-          value={currentCssTemplate?.css}
+          value={currentCssTemplate?.css ?? ''}
+          language="css"
+          height="250px"
           width="100%"
         />
       </TemplateContainer>

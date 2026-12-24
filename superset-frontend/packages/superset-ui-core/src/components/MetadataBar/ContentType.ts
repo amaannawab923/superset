@@ -21,11 +21,12 @@ export enum MetadataType {
   Dashboards = 'dashboards',
   Description = 'description',
   LastModified = 'lastModified',
-  Owner = 'owner',
+  Editor = 'editor',
   Rows = 'rows',
   Sql = 'sql',
   Table = 'table',
   Tags = 'tags',
+  Id = 'id',
 }
 
 export type Dashboards = {
@@ -48,10 +49,10 @@ export type LastModified = {
   onClick?: (type: string) => void;
 };
 
-export type Owner = {
-  type: MetadataType.Owner;
+export type Editor = {
+  type: MetadataType.Editor;
   createdBy: string;
-  owners?: string[] | string;
+  editors?: string[] | string;
   createdOn: string;
   onClick?: (type: string) => void;
 };
@@ -80,12 +81,19 @@ export type Tags = {
   onClick?: (type: string) => void;
 };
 
+export type Id = {
+  type: MetadataType.Id;
+  value: number | string;
+  onClick?: (type: string) => void;
+};
+
 export type ContentType =
   | Dashboards
   | Description
   | LastModified
-  | Owner
+  | Editor
   | Rows
   | Sql
   | Table
-  | Tags;
+  | Tags
+  | Id;

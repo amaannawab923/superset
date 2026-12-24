@@ -19,8 +19,6 @@
 
 import CartodiagramPlugin from '../../src/CartodiagramPlugin';
 
-describe('CartodiagramPlugin', () => {
-  it('exists', () => {
-    expect(CartodiagramPlugin).toBeDefined();
-  });
+test('CartodiagramPlugin exists', () => {
+  expect(CartodiagramPlugin).toBeDefined();
 });
