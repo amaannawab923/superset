@@ -132,6 +132,7 @@ from superset.constants import (
     NULL_STRING,
     SKIP_VISIBILITY_FILTER_CLASSES,
     TimeGrain,
+    UTC_LITERAL_KEY,
 )
 from superset.db_engine_specs.base import TimestampExpression
 from superset.db_engine_specs.exceptions import SupersetDBAPIError
@@ -6239,7 +6240,7 @@ class ExploreMixin:  # pylint: disable=too-many-public-methods
 
         def shift_temporal_value(  # noqa: C901
             value: Optional[FilterValue], fold: int = 0
-        ) -> Optional[FilterValue]:
+        ) -> Optional[FilterValue | ColumnElement]:
             """
             Undo the display-only shift before comparing an unshifted bucket.
 
@@ -6293,6 +6294,18 @@ class ExploreMixin:  # pylint: disable=too-many-public-methods
                 shifted = undo(parsed)
             except OverflowError:
                 return value
+            if (
+                db_extra
+                and db_extra.get(UTC_LITERAL_KEY)
+                and target_native_type
+                and db_engine_spec
+                and (
+                    literal := db_engine_spec.convert_dttm(
+                        target_native_type, shifted, db_extra=db_extra
+                    )
+                )
+            ):
+                return literal_column(literal)
             return (
                 shifted if isinstance(value, datetime) else shifted.isoformat(sep=" ")
             )
@@ -6563,6 +6576,17 @@ class ExploreMixin:  # pylint: disable=too-many-public-methods
 
         return modified_select_exprs, modified_groupby_all_columns
 
+    def literal_db_extra(self) -> Optional[dict[str, Any]]:
+        """
+        ``db_extra`` for a bound literal, flagged when a zone is in effect.
+
+        PostgreSQL reads a plain literal in the session time zone, so a zoned query
+        asks for one that names UTC. Without a zone the SQL does not change.
+        """
+        if self.temporal_semantics.zone is None:
+            return self.db_extra
+        return {**(self.db_extra or {}), UTC_LITERAL_KEY: True}
+
     def _remap_series_others_orderby_exprs(
         self,
         orderby_exprs: list[ColumnElement],
@@ -6642,7 +6666,9 @@ class ExploreMixin:  # pylint: disable=too-many-public-methods
         """Convert datetime object to a SQL expression string"""
 
         sql = (
-            self.db_engine_spec.convert_dttm(col.type, dttm, db_extra=self.db_extra)
+            self.db_engine_spec.convert_dttm(
+                col.type, dttm, db_extra=self.literal_db_extra()
+            )
             if col.type
             else None
         )
@@ -8972,7 +8998,7 @@ class ExploreMixin:  # pylint: disable=too-many-public-methods
                         ),
                         is_list_target=is_list_target,
                         db_engine_spec=db_engine_spec,
-                        db_extra=self.db_extra,
+                        db_extra=self.literal_db_extra(),
                         temporal_offset_hours=offset_hours,
                         temporal_timezone=None if buckets_are_local else offset_zone,
                     )

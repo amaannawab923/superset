@@ -87,6 +87,7 @@ from superset.exceptions import (
     OAuth2Error,
     OAuth2RedirectError,
     OAuth2TokenRefreshError,
+    QueryObjectValidationError,
     SupersetGenericDBErrorException,
     SupersetParseError,
     SupersetTimeoutException,
@@ -1822,6 +1823,10 @@ class BaseEngineSpec:  # pylint: disable=too-many-public-methods
         when the time range includes such an hour. To support one, this contract
         must first carry the instant or the UTC offset of each bucket.
 
+        Implementations should use ``has_no_time_of_day`` and
+        ``get_timezone_bucketing_source``, so that every engine treats the same
+        columns alike.
+
         :param col: the temporal column
         :param pdf: Python date format of the stored value, or ``None``
         :param time_grain: ISO duration grain, or ``None`` for no bucketing
@@ -1833,6 +1838,50 @@ class BaseEngineSpec:  # pylint: disable=too-many-public-methods
             f"{cls.engine} has no verified SQL time zone bucketing. Override "
             "get_timezone_timestamp_expr and set supports_timezone_bucketing "
             "to add it."
+        )
+
+    @classmethod
+    def get_timezone_bucketing_source(
+        cls,
+        col: ColumnClause,
+        pdf: str | None,
+    ) -> tuple[str, bool]:
+        """
+        The SQL a zone conversion applies to, and whether it is zone-aware.
+
+        Returns ``(template, tz_aware)``, where ``template`` holds ``{col}``.
+        Callers must handle "no grain" and ``has_no_time_of_day`` columns first.
+
+        This relies on two properties an engine must have before it can use it:
+        its epoch conversions return a naive UTC timestamp, and its zone-aware
+        types are mapped to a SQLAlchemy type with ``timezone=True``.
+
+        :raises QueryObjectValidationError: the column cannot be classified, so
+            bucketing it in a zone would be a guess
+        """
+        col_type = getattr(col, "type", None)
+        if pdf in EPOCH_FORMATS:
+            # Epoch values are instants by construction, in UTC.
+            method_name = _EPOCH_METHOD_ALIASES.get(pdf, f"{pdf}_to_dttm")
+            return getattr(cls, method_name)(), False
+        if isinstance(col_type, types.String):
+            # A string column explicitly marked temporal: parse it the way the
+            # ungrained filter does, and treat the result as naive UTC like any
+            # other stored timestamp.
+            if pdf not in cls.temporal_literal_formats and (
+                template := cls.get_string_to_timestamp_template(pdf)
+            ):
+                return template, False
+            return "CAST({col} AS TIMESTAMP)", False
+        if isinstance(col_type, types.DateTime):
+            return "{col}", bool(getattr(col_type, "timezone", False))
+        raise QueryObjectValidationError(
+            __(
+                "Column %(column)s cannot be grouped in the time zone of the dataset, "
+                "because its type is not a known timestamp type. Set the data type "
+                "of the column in the dataset.",
+                column=getattr(col, "name", ""),
+            )
         )
 
     @classmethod
