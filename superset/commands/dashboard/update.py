@@ -52,6 +52,11 @@ from superset.commands.utils import (
 from superset.daos.dashboard import DashboardDAO, reconcile_position_json
 from superset.daos.report import ReportScheduleDAO
 from superset.dashboards.schemas import validate_css
+from superset.dashboards.timezone_guard import (
+    find_time_filter_conflicts,
+    MixedZoneBaseline,
+    warn_for_new_mixed_zone_time_filters,
+)
 from superset.exceptions import SupersetSecurityException
 from superset.extensions import feature_flag_manager
 from superset.models.dashboard import Dashboard
@@ -101,6 +106,12 @@ class UpdateDashboardCommand(UpdateMixin, BaseCommand):
         # before_flush baseline listener does not fire mid-operation while
         # the session is only partially populated.
         with db.session.no_autoflush:
+            # Only the metadata or the layout can add a conflict.
+            zone_baseline = (
+                MixedZoneBaseline.of(self._model)
+                if {"json_metadata", "position_json"} & self._properties.keys()
+                else None
+            )
             self.process_tab_diff()
             self.process_native_filter_diff()
 
@@ -168,7 +179,14 @@ class UpdateDashboardCommand(UpdateMixin, BaseCommand):
                 raise_for_soft_deleted_slug_collision(self._properties.get("slug"), ex)
                 raise
             if metadata is not None:
-                DashboardDAO.set_dash_metadata(dashboard, data=metadata)
+                DashboardDAO.set_dash_metadata(
+                    dashboard, data=metadata, zone_baseline=zone_baseline
+                )
+            elif position_json and zone_baseline is not None:
+                # The layout decides which charts a filter covers.
+                warn_for_new_mixed_zone_time_filters(
+                    zone_baseline.conflicts, find_time_filter_conflicts(dashboard)
+                )
         return dashboard
 
     def validate(  # type: ignore[override]

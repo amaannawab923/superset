@@ -43,6 +43,7 @@ from superset.commands.dashboard.importers.v1.utils import (
     fit_imported_dashboard_defaults,
     import_dashboard,
     update_id_refs,
+    warn_for_mixed_zone_time_filters,
 )
 from superset.commands.dataset.importers.v1.utils import import_dataset
 from superset.commands.exceptions import CommandInvalidError
@@ -496,6 +497,10 @@ class ImportDashboardsCommand(ImportModelsCommand):
             kwargs.get("adjust_time_ranges", False),
             kwargs.get("time_range_adjustments_fingerprint"),
         )
+
+        # Needs the datasets, charts and chart membership to be in place.
+        for dashboard, _file_name, _clamped in dashboards:
+            warn_for_mixed_zone_time_filters(dashboard)
 
         # Remove all obsolete filter-box charts.
         for chart in charts:

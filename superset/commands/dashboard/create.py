@@ -36,6 +36,7 @@ from superset.commands.soft_delete_collisions import (
 )
 from superset.commands.utils import populate_subjects
 from superset.daos.dashboard import DashboardDAO
+from superset.dashboards.timezone_guard import MixedZoneBaseline
 from superset.time_range_limits.policy import json_text_limits_problems
 from superset.utils import json
 from superset.utils.decorators import on_error, transaction
@@ -70,6 +71,8 @@ class CreateDashboardCommand(CreateMixin, BaseCommand):
             DashboardDAO.set_dash_metadata(
                 dashboard,
                 data=json.loads(json_metadata),
+                # The new row already holds the metadata.
+                zone_baseline=MixedZoneBaseline([], []),
             )
         if after_create := current_app.config.get("AFTER_ASSET_CREATE"):
             after_create(dashboard, "dashboard")

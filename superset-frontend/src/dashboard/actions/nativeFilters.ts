@@ -31,7 +31,14 @@ import { t } from '@apache-superset/core/translation';
 import { Dispatch } from 'redux';
 import { RootState } from 'src/dashboard/types';
 import { cloneDeep, omit } from 'lodash-es';
-import { addDangerToast } from 'src/components/MessageToasts/actions';
+import {
+  addDangerToast,
+  addWarningToast,
+} from 'src/components/MessageToasts/actions';
+import {
+  readSaveWarnings,
+  SAVE_WARNING_TOAST,
+} from 'src/dashboard/util/saveWarnings';
 import { setDataMaskForFilterChangesComplete } from 'src/dataMask/actions';
 import { logEvent } from 'src/logger/actions';
 import {
@@ -118,12 +125,18 @@ export const setFilterConfiguration =
       filterChanges,
     });
 
-    const updateFilters = makeApi<SaveFilterChangesType, { result: Filter[] }>({
+    const updateFilters = makeApi<
+      SaveFilterChangesType,
+      { result: Filter[]; warnings?: string[] }
+    >({
       method: 'PUT',
       endpoint: `/api/v1/dashboard/${id}/filters`,
     });
     try {
       const response = await updateFilters(filterChanges);
+      readSaveWarnings(response).forEach(warning => {
+        dispatch(addWarningToast(warning, SAVE_WARNING_TOAST));
+      });
       // chartsInScope/tabsInScope are derived from the live layout, and the
       // response carries the persisted copy for every filter - including the
       // ones this save never touched, whose copy is whatever was stored when

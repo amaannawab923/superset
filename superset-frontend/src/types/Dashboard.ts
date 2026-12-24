@@ -48,6 +48,9 @@ export interface Dashboard {
   // `columns` projection. Bare ids, not Subjects.
   extra_editors?: number[];
   viewers?: Subject[];
+  // Conflicts for its editors to fix, such as a time filter over datasets in
+  // different time zones. Absent when there are none.
+  warnings?: string[];
   is_managed_externally: boolean;
   theme?: {
     id: number;

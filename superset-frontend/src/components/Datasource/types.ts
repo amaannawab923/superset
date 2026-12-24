@@ -28,6 +28,7 @@ export interface Datasource {
 export interface DatasourceModalProps {
   addSuccessToast: (msg: string) => void;
   addDangerToast: (msg: string) => void;
+  addWarningToast: (msg: string, options?: { duration?: number }) => void;
   datasource: DatasetObject;
   /**
    * ETag of the dataset read the form was seeded from. Replayed as `If-Match`

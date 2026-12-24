@@ -182,6 +182,10 @@ from superset.dashboards.schemas import (
     TimeRangeAdjustmentsImportErrorSchema,
     TimeRangeAdjustmentsResponseSchema,
 )
+from superset.dashboards.timezone_guard import (
+    editor_warnings,
+    pop_mixed_zone_warnings,
+)
 from superset.databases.error_provenance import is_database_engine_error
 from superset.distributed_lock import DistributedLock
 from superset.exceptions import (
@@ -888,6 +892,10 @@ class DashboardRestApi(
                 if dashboard_grant or security_manager.can_access_chart(slc)
             ]
         attach_extra_editors(result, dash)
+        if (not columns or "warnings" in columns) and (
+            warnings := editor_warnings(dash)
+        ):
+            result["warnings"] = warnings
         add_extra_log_payload(
             dashboard_id=dash.id, action=f"{self.__class__.__name__}.get"
         )
@@ -1184,6 +1192,14 @@ class DashboardRestApi(
                         type: number
                       result:
                         $ref: '#/components/schemas/{{self.__class__.__name__}}.post'
+                      warnings:
+                        type: array
+                        items:
+                          type: string
+                        description: >-
+                          Non-blocking advisories about the saved dashboard,
+                          e.g. a time filter whose scope spans datasets in
+                          different time zones. Absent when there are none.
             400:
               $ref: '#/components/responses/400'
             401:
@@ -1205,7 +1221,17 @@ class DashboardRestApi(
             # The id only exists once the command has run, so the event
             # logger cannot derive it from the route.
             add_extra_log_payload(dashboard_id=new_model.id)
-            return self.response(201, id=new_model.id, result=item, uuid=new_model.uuid)
+            return self.response(
+                201,
+                id=new_model.id,
+                result=item,
+                uuid=new_model.uuid,
+                **(
+                    {"warnings": warnings}
+                    if (warnings := pop_mixed_zone_warnings())
+                    else {}
+                ),
+            )
         except DashboardTimeRangeLimitsShapeError as ex:
             return self.response_400(message=ex.normalized_messages())
         except DashboardInvalidError as ex:
@@ -1303,6 +1329,14 @@ class DashboardRestApi(
                         description: Deterministic version_uuid of the live
                           row after this update. Null when version capture
                           is disabled.
+                      warnings:
+                        type: array
+                        items:
+                          type: string
+                        description: >-
+                          Non-blocking advisories about the saved dashboard,
+                          e.g. a time filter whose scope spans datasets in
+                          different time zones. Absent when there are none.
             400:
               $ref: '#/components/responses/400'
             401:
@@ -1347,6 +1381,11 @@ class DashboardRestApi(
                 new_transaction_id=new_info.transaction_id,
                 old_version_uuid=old_info.version_uuid,
                 new_version_uuid=new_info.version_uuid,
+                **(
+                    {"warnings": warnings}
+                    if (warnings := pop_mixed_zone_warnings())
+                    else {}
+                ),
             )
             set_version_etag(response, new_info.version_uuid)
         except DashboardNotFoundError:
@@ -1408,6 +1447,14 @@ class DashboardRestApi(
                     properties:
                       result:
                         type: array
+                      warnings:
+                        type: array
+                        items:
+                          type: string
+                        description: >-
+                          Non-blocking advisories about the saved filters,
+                          e.g. a time filter whose scope spans datasets in
+                          different time zones. Absent when there are none.
             400:
               $ref: '#/components/responses/400'
             401:
@@ -1433,6 +1480,11 @@ class DashboardRestApi(
             response = self.response(
                 200,
                 result=configuration,
+                **(
+                    {"warnings": warnings}
+                    if (warnings := pop_mixed_zone_warnings())
+                    else {}
+                ),
             )
         except DashboardNotFoundError:
             response = self.response_404()
@@ -4019,6 +4071,14 @@ class DashboardRestApi(
                         type: number
                       last_modified_time:
                         type: number
+                      warnings:
+                        type: array
+                        items:
+                          type: string
+                        description: >-
+                          Non-blocking advisories about the copy, e.g. a time
+                          filter whose scope spans datasets in different time
+                          zones. Absent when there are none.
             400:
               $ref: '#/components/responses/400'
             401:
@@ -4078,6 +4138,11 @@ class DashboardRestApi(
                     microsecond=0
                 ).timestamp(),
             },
+            **(
+                {"warnings": warnings}
+                if (warnings := pop_mixed_zone_warnings())
+                else {}
+            ),
         )
 
     @expose("/<uuid_str>/versions/", methods=("GET",))

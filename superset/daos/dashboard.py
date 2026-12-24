@@ -49,6 +49,12 @@ from superset.dashboards.filter_scope import (
 )
 from superset.dashboards.filters import DashboardAccessFilter
 from superset.dashboards.layout import repair_position
+from superset.dashboards.timezone_guard import (
+    changed_filter_ids,
+    check_mixed_zone_time_filters,
+    find_mixed_zone_time_filters,
+    MixedZoneBaseline,
+)
 from superset.exceptions import SupersetSecurityException
 from superset.extensions import db
 from superset.models.core import FavStar, FavStarClassName
@@ -1114,6 +1120,7 @@ class DashboardDAO(BaseDAO[Dashboard]):
         data: dict[Any, Any],
         old_to_new_slice_ids: dict[int, int] | None = None,
         allowed_chart_ids: set[int] | None = None,
+        zone_baseline: MixedZoneBaseline | None = None,
     ) -> None:
         """Merge *data* into *dashboard*'s metadata, rebuilding its chart
         membership from ``data["positions"]`` when present.
@@ -1128,6 +1135,20 @@ class DashboardDAO(BaseDAO[Dashboard]):
         DashboardDAO.lock_metadata(dashboard)
         new_filter_scopes = {}
         md = dashboard.params_dict
+        # A copy passes the state of its source, which it does not change.
+        if zone_baseline is None:
+            zone_baseline = MixedZoneBaseline.of(dashboard)
+        # Before a copy gets the ids of its own charts. The client sends all filters
+        # with any save, so compare only what decides which charts a filter covers.
+        changed_filters = (
+            changed_filter_ids(
+                zone_baseline.filters,
+                data.get("native_filter_configuration"),
+                only=("filterType", "scope"),
+            )
+            if zone_baseline.filters is not None
+            else set()
+        )
 
         # Merge every incoming metadata key that isn't given dedicated
         # handling below straight through (e.g. show_chart_timestamps,
@@ -1327,6 +1348,11 @@ class DashboardDAO(BaseDAO[Dashboard]):
             DashboardDAO._remap_filter_scopes(md, old_to_new_slice_ids)
 
         dashboard.json_metadata = json.dumps(md)
+        check_mixed_zone_time_filters(
+            zone_baseline.conflicts,
+            find_mixed_zone_time_filters(dashboard, md),
+            changed_filters,
+        )
 
     @staticmethod
     def favorited_ids(dashboards: list[Dashboard]) -> list[FavStar]:
@@ -1568,6 +1594,12 @@ class DashboardDAO(BaseDAO[Dashboard]):
             # Clones are new charts the caller edits, whose sources were checked
             # above, as were a layout copy's source charts.
             allowed_chart_ids=set(old_to_new_slice_ids.values()),
+            zone_baseline=(
+                # Restores a version, whose filters can differ from the current ones.
+                MixedZoneBaseline([], None)
+                if data.get("replace_metadata", False)
+                else MixedZoneBaseline.of(original_dash)
+            ),
         )
         copied_ids: set[int] = {chart.id for chart in dash.slices}
         chart_id_map: dict[int, int] = (
@@ -1666,6 +1698,14 @@ class DashboardDAO(BaseDAO[Dashboard]):
 
             _raise_for_unreadable_new_filter_targets(
                 updated_configuration, native_filter_configuration
+            )
+            check_mixed_zone_time_filters(
+                find_mixed_zone_time_filters(dashboard, metadata),
+                find_mixed_zone_time_filters(
+                    dashboard,
+                    {**metadata, "native_filter_configuration": updated_configuration},
+                ),
+                changed_filter_ids(native_filter_configuration, updated_configuration),
             )
             metadata["native_filter_configuration"] = updated_configuration
             dashboard.json_metadata = json.dumps(metadata)

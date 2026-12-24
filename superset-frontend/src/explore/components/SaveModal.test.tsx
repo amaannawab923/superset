@@ -934,14 +934,16 @@ test('addChartToDashboard successfully adds chart to existing row with space', a
   });
 
   SupersetClient.put = jest.fn().mockResolvedValueOnce({
-    json: { result: mockDashboard },
+    json: { result: mockDashboard, warnings: ['Mixed time zones'] },
   });
 
   const mockNanoid = jest.spyOn(require('nanoid'), 'nanoid');
   mockNanoid.mockReturnValue('test-id');
 
   try {
-    await addChartToDashboard(dashboardId, chartId, tabId, sliceName);
+    expect(
+      await addChartToDashboard(dashboardId, chartId, tabId, sliceName),
+    ).toEqual(['Mixed time zones']);
 
     expect(SupersetClient.get).toHaveBeenCalledWith({
       endpoint: `/api/v1/dashboard/${dashboardId}`,

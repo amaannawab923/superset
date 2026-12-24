@@ -401,6 +401,7 @@ def test_save_keeps_or_validates_the_time_zone(
     )
     mocker.patch("superset.datasets.schemas.is_feature_enabled", return_value=True)
     refuse = mocker.patch("superset.views.datasource.views.json_error_response")
+    report = mocker.patch("superset.views.datasource.views.report_moved_rls_boundary")
     payload = {
         "id": 1,
         "type": "table",
@@ -418,6 +419,7 @@ def test_save_keeps_or_validates_the_time_zone(
 
     assert dataset.timezone == stored
     assert "timezone" not in dataset.extra_dict
+    assert report.called is not bool(error)
     if error:
         assert error in refuse.call_args.args[0]
         assert refuse.call_args.kwargs == {"status": 422}

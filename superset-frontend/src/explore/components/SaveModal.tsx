@@ -66,6 +66,11 @@ import {
   removeChartState,
   updateChartState,
 } from 'src/dashboard/actions/dashboardState';
+import {
+  readSaveWarnings,
+  SAVE_WARNING_TOAST,
+} from 'src/dashboard/util/saveWarnings';
+import { addWarningToast } from 'src/components/MessageToasts/actions';
 import { Dashboard } from 'src/types/Dashboard';
 import { canOverwriteSlice as canOverwriteSliceFor } from 'src/explore/exploreUtils/canOverwriteSlice';
 import { TabNode, TabTreeNode } from '../types';
@@ -99,7 +104,7 @@ export const addChartToDashboard = async (
   chartId: number,
   tabId: string,
   sliceNameParam: string | undefined,
-): Promise<void> => {
+): Promise<string[]> => {
   const dashboardResponse = await SupersetClient.get({
     endpoint: `/api/v1/dashboard/${dashboardId}`,
   });
@@ -178,13 +183,14 @@ export const addChartToDashboard = async (
     children: [...(updatedPositionJson[targetRowKey].children || []), chartKey],
   };
 
-  await SupersetClient.put({
+  const response = await SupersetClient.put({
     endpoint: `/api/v1/dashboard/${dashboardId}`,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       position_json: JSON.stringify(updatedPositionJson),
     }),
   });
+  return readSaveWarnings(response.json);
 };
 
 interface SaveModalProps {
@@ -496,12 +502,20 @@ const SaveModal = ({
       sliceNameParam: string | undefined,
     ) => {
       try {
-        await addChartToDashboard(dashboardId, chartId, tabId, sliceNameParam);
+        const warnings = await addChartToDashboard(
+          dashboardId,
+          chartId,
+          tabId,
+          sliceNameParam,
+        );
+        warnings.forEach(warning =>
+          dispatch(addWarningToast(warning, SAVE_WARNING_TOAST)),
+        );
       } catch (error) {
         throw new Error(`Error adding chart to dashboard tab: ${error}`);
       }
     },
-    [],
+    [dispatch],
   );
 
   const saveOrOverwrite = useCallback(

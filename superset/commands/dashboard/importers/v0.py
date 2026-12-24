@@ -29,6 +29,9 @@ from sqlalchemy.orm import make_transient
 
 from superset import db, security_manager
 from superset.commands.base import BaseCommand
+from superset.commands.dashboard.importers.v1.utils import (
+    warn_for_mixed_zone_time_filters,
+)
 from superset.commands.dataset.importers.v0 import (
     extra_limits_errors,
     find_sqla_table,
@@ -492,6 +495,7 @@ def import_dashboard(  # noqa: C901
         else:
             adjustments.extend(changes)
     db.session.flush()
+    warn_for_mixed_zone_time_filters(dashboard)
     return dashboard.id
 
 

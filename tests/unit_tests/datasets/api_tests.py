@@ -758,6 +758,19 @@ def test_put_dataset_does_not_reclassify_unrelated_lock_read_errors(
     assert "Retry the same request" not in response.get_data(as_text=True)
 
 
+def test_put_dataset_returns_the_time_zone_warnings(
+    session: Session, client: FlaskClient, full_api_access: None
+) -> None:
+    dataset: SqlaTable = _create_dataset("test_put_time_zone_warnings")
+    with patch("superset.datasets.api.UpdateDatasetCommand") as cmd:
+        cmd.return_value.run.return_value = dataset
+        cmd.return_value.timezone_warnings = ["a dashboard now mixes time zones"]
+        response = client.put(
+            f"/api/v1/dataset/{dataset.id}", json={"timezone": "Asia/Tokyo"}
+        )
+    assert response.json["warnings"] == ["a dashboard now mixes time zones"]
+
+
 def test_put_dataset_without_if_match_never_locks(
     session: Session,
     client: FlaskClient,
@@ -779,6 +792,7 @@ def test_put_dataset_without_if_match_never_locks(
         patch("superset.datasets.api.UpdateDatasetCommand") as cmd,
     ):
         cmd.return_value.run.return_value = dataset
+        cmd.return_value.timezone_warnings = []
         response: TestResponse = client.put(
             f"/api/v1/dataset/{dataset.id}",
             json={"description": "plain save"},

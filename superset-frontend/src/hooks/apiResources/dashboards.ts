@@ -50,6 +50,7 @@ export const DASHBOARD_GET_COLUMNS = [
   'created_on_delta_humanized',
   'is_managed_externally',
   'uuid',
+  'warnings',
 ];
 
 export const useDashboard = (idOrSlug: string | number) => {

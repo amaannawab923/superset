@@ -22,6 +22,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from freezegun import freeze_time
+from sqlalchemy import event
 from sqlalchemy.orm.session import Session
 
 from superset.daos.base import BaseDAO
@@ -1678,3 +1679,42 @@ def test_default_catalog_aliases_skips_engines_that_do_not_fold(
     with patch.object(Database, "get_default_catalog") as get_default_catalog:
         assert DatasetDAO.default_catalog_aliases(database, "db") == {"db"}
     get_default_catalog.assert_not_called()
+
+
+def test_dashboards_with_datasets_are_loaded_in_a_fixed_number_of_queries(
+    session: Session,
+) -> None:
+    """A dataset can be on hundreds of dashboards."""
+    from superset.connectors.sqla.models import SqlaTable
+    from superset.models.core import Database
+    from superset.models.dashboard import Dashboard
+    from superset.models.slice import Slice
+
+    SqlaTable.metadata.create_all(session.get_bind())
+    database = Database(database_name="db", sqlalchemy_uri="sqlite://")
+    dashboards = []
+    for number in range(6):
+        dataset = SqlaTable(table_name=f"t{number}", database=database)
+        session.add(dataset)
+        session.flush()
+        chart = Slice(slice_name="c", datasource_id=dataset.id, datasource_type="table")
+        dashboards.append(Dashboard(dashboard_title=str(number), slices=[chart]))
+    session.add_all(dashboards)
+    session.flush()
+    ids = [dashboard.id for dashboard in dashboards]
+
+    def count_queries(wanted: list[int]) -> int:
+        session.expunge_all()
+        session.query(Dashboard).all()
+        statements: list[str] = []
+
+        def record(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+            statements.append(statement)
+
+        event.listen(session.get_bind(), "before_cursor_execute", record)
+        for dashboard in DatasetDAO.get_dashboards_with_datasets(wanted):
+            assert [str(slc.datasource) for slc in dashboard.slices]
+        event.remove(session.get_bind(), "before_cursor_execute", record)
+        return len(statements)
+
+    assert count_queries(ids) == count_queries(ids[:2])

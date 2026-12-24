@@ -45,6 +45,7 @@ from superset.daos.dashboard import DashboardDAO
 from superset.daos.dataset import DatasetDAO
 from superset.daos.datasource import Datasource as DatasourceModel, DatasourceDAO
 from superset.daos.exceptions import DatasourceNotFound, DatasourceTypeNotSupportedError
+from superset.datasets.rls_timezone import report_moved_rls_boundary
 from superset.datasets.schemas import (
     resolve_updated_timezone,
     store_updated_timezone,
@@ -664,7 +665,14 @@ class Datasource(BaseSupersetView):
         if error := _timezone_error(orm_datasource, datasource_dict, database_changed):
             return json_error_response(error, status=422)
 
+        old_zone = (
+            orm_datasource.temporal_semantics.zone_name
+            if isinstance(orm_datasource, SqlaTable)
+            else None
+        )
         orm_datasource.update_from_object(datasource_dict)
+        if isinstance(orm_datasource, SqlaTable):
+            report_moved_rls_boundary(orm_datasource, old_zone)
         data = orm_datasource.data
         db.session.commit()  # pylint: disable=consider-using-transaction
 

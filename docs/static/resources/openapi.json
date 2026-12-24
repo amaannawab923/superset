@@ -23955,6 +23955,13 @@
                     },
                     "result": {
                       "$ref": "#/components/schemas/DashboardRestApi.post"
+                    },
+                    "warnings": {
+                      "description": "Non-blocking advisories about the saved dashboard, e.g. a time filter whose scope spans datasets in different time zones. Absent when there are none.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     }
                   },
                   "type": "object"
@@ -24668,6 +24675,13 @@
                     },
                     "last_modified_time": {
                       "type": "number"
+                    },
+                    "warnings": {
+                      "description": "Non-blocking advisories about the copy, e.g. a time filter whose scope spans datasets in different time zones. Absent when there are none.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     }
                   },
                   "type": "object"
@@ -25388,6 +25402,13 @@
                     },
                     "result": {
                       "$ref": "#/components/schemas/DashboardRestApi.put"
+                    },
+                    "warnings": {
+                      "description": "Non-blocking advisories about the saved dashboard, e.g. a time filter whose scope spans datasets in different time zones. Absent when there are none.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     }
                   },
                   "type": "object"
@@ -26344,6 +26365,13 @@
                 "schema": {
                   "properties": {
                     "result": {
+                      "type": "array"
+                    },
+                    "warnings": {
+                      "description": "Non-blocking advisories about the saved filters, e.g. a time filter whose scope spans datasets in different time zones. Absent when there are none.",
+                      "items": {
+                        "type": "string"
+                      },
                       "type": "array"
                     }
                   },
@@ -30633,6 +30661,13 @@
                     },
                     "result": {
                       "$ref": "#/components/schemas/DatasetRestApi.put"
+                    },
+                    "warnings": {
+                      "description": "Effects of a new time zone on dashboards and row-level security rules. Absent when there are none.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     }
                   },
                   "type": "object"
