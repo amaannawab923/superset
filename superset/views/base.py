@@ -64,8 +64,9 @@ from superset.connectors.sqla import models
 from superset.daos.theme import ThemeDAO
 from superset.dashboards.excel_export.storage import is_background_export_available
 from superset.db_engine_specs import get_available_engine_specs
+from superset.db_engine_specs.base import BaseEngineSpec
 from superset.db_engine_specs.gsheets import GSheetsEngineSpec
-from superset.extensions import cache_manager
+from superset.extensions import cache_manager, feature_flag_manager
 from superset.integrations.teams.destinations import configured_teams
 from superset.models.core import Theme as ThemeModel
 from superset.reports.models import ReportRecipientType
@@ -82,6 +83,9 @@ from superset.utils.file import sanitize_title
 from superset.utils.filters import (
     get_dataset_access_filters,
     get_dataset_editors_clause,
+)
+from superset.utils.temporal_semantics import (
+    FEATURE_FLAG as DATASET_TIMEZONE_FEATURE_FLAG,
 )
 from superset.utils.version import get_version_metadata, visible_version_metadata
 from superset.views.error_handling import json_error_response
@@ -127,6 +131,7 @@ FRONTEND_CONF_KEYS = (
     "SAMPLES_ROW_LIMIT",
     "ROW_LIMIT",
     "DEFAULT_TIME_FILTER",
+    "DATASET_TIMEZONE_DEFAULT",
     "HTML_SANITIZATION",
     "HTML_SANITIZATION_SCHEMA_EXTENSIONS",
     "WELCOME_PAGE_LAST_TAB",
@@ -631,6 +636,26 @@ def _notification_methods() -> list[ReportRecipientType]:
     return methods
 
 
+def _timezone_bucketing_backends(
+    specs: dict[type[BaseEngineSpec], set[str]],
+) -> list[str]:
+    """
+    Backend names with an engine spec that can bucket in a time zone.
+
+    One backend can have several specs. It counts as supported if any of them is,
+    because this only decides whether the field is shown, and the server still
+    checks the dataset's own engine.
+    """
+    backends: set[str] = set()
+    for spec in specs:
+        if not getattr(spec, "supports_timezone_bucketing", False):
+            continue
+        if spec.engine:
+            backends.add(spec.engine)
+        backends.update(getattr(spec, "engine_aliases", None) or set())
+    return sorted(backends)
+
+
 @cache_manager.cache.memoize(timeout=60)
 def cached_common_bootstrap_data(  # pylint: disable=unused-argument
     user_id: int | None, locale: str | None
@@ -657,6 +682,11 @@ def cached_common_bootstrap_data(  # pylint: disable=unused-argument
         GSheetsEngineSpec in available_specs
         and bool(available_specs[GSheetsEngineSpec])
     )
+
+    if feature_flag_manager.is_feature_enabled(DATASET_TIMEZONE_FEATURE_FLAG):
+        frontend_config["DATASET_TIMEZONE_BUCKETING_BACKENDS"] = (
+            _timezone_bucketing_backends(available_specs)
+        )
 
     if isinstance(locale, str):
         normalized = locale.replace("-", "_")
