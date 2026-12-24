@@ -64,8 +64,9 @@ DATASET_TIMEZONE_DEFAULT = "Europe/London"  # optional, for datasets without the
 `DATASET_TIMEZONE_DEFAULT` must be an [IANA time zone name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones).
 Superset does not start with an invalid one.
 
-A dataset's own time zone is the `timezone` field of the dataset API. A `"timezone"` key in the dataset's
-**Extra** field, the earlier way to set it, still works.
+A dataset's own time zone is set in the **Settings** tab of the dataset editor. A `"timezone"` key in the
+dataset's **Extra** field, the earlier way to set it, still works. The field in the editor is hidden while the
+feature flag is off, unless the dataset already has a time zone.
 
 When a time zone is in effect:
 

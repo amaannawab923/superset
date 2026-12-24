@@ -268,7 +268,9 @@ const DatasourceModal: FunctionComponent<DatasourceModalProps> = ({
       always_filter_main_dttm: datasource.always_filter_main_dttm,
       partition_column: datasource.partition_column ?? null,
       partition_mapped_column: datasource.partition_mapped_column ?? null,
-      offset: datasource.offset,
+      timezone: datasource.timezone ?? null,
+      // The text field reports an emptied offset as ''.
+      offset: (datasource.offset as unknown) === '' ? 0 : datasource.offset,
       default_endpoint: datasource.default_endpoint,
       cache_timeout:
         datasource.cache_timeout === '' ? null : datasource.cache_timeout,

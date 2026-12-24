@@ -151,6 +151,90 @@ test('calls the onDatasourceSave function when the save button is clicked', asyn
   expect(JSON.parse(putCall?.options?.body as string).editors).toEqual([1]);
 });
 
+test('the save payload carries the dataset time zone', async () => {
+  cleanup();
+  renderAndWait({
+    ...mockedProps,
+    datasource: {
+      ...mockedProps.datasource,
+      timezone: 'Asia/Kolkata',
+    } as typeof mockedProps.datasource & { timezone: string },
+  });
+  await waitForSaveEnabled();
+  fireEvent.click(screen.getByTestId('datasource-modal-save'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+
+  await waitFor(() => {
+    const putCall = fetchMock.callHistory
+      .calls()
+      .find(
+        call =>
+          call.url.includes('/api/v1/dataset/7') &&
+          call.options?.method === 'put',
+      );
+    expect(putCall).toBeDefined();
+    expect(JSON.parse(putCall?.options?.body as string).timezone).toEqual(
+      'Asia/Kolkata',
+    );
+  });
+});
+
+test('clearing the time zone sends null, not an omitted key', async () => {
+  // The API leaves a field alone when its key is missing.
+  cleanup();
+  renderAndWait({
+    ...mockedProps,
+    datasource: {
+      ...mockedProps.datasource,
+      timezone: undefined,
+    } as typeof mockedProps.datasource & { timezone: undefined },
+  });
+  await waitForSaveEnabled();
+  fireEvent.click(screen.getByTestId('datasource-modal-save'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+
+  await waitFor(() => {
+    const putCall = fetchMock.callHistory
+      .calls()
+      .find(
+        call =>
+          call.url.includes('/api/v1/dataset/7') &&
+          call.options?.method === 'put',
+      );
+    expect(putCall).toBeDefined();
+    const body = JSON.parse(putCall?.options?.body as string);
+    expect('timezone' in body).toBe(true);
+    expect(body.timezone).toBeNull();
+  });
+});
+
+test('an emptied Hours offset is saved as 0', async () => {
+  // The API refuses an empty string.
+  cleanup();
+  renderAndWait({
+    ...mockedProps,
+    datasource: {
+      ...mockedProps.datasource,
+      offset: '',
+    } as unknown as typeof mockedProps.datasource,
+  });
+  await waitForSaveEnabled();
+  fireEvent.click(screen.getByTestId('datasource-modal-save'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+
+  await waitFor(() => {
+    const putCall = fetchMock.callHistory
+      .calls()
+      .find(
+        call =>
+          call.url.includes('/api/v1/dataset/7') &&
+          call.options?.method === 'put',
+      );
+    expect(putCall).toBeDefined();
+    expect(JSON.parse(putCall?.options?.body as string).offset).toBe(0);
+  });
+});
+
 test('sends a cleared default datetime column as null so the save clears it', async () => {
   cleanup();
   const onDatasourceSave = jest.fn();
