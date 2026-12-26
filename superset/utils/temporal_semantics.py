@@ -40,6 +40,8 @@ With the feature flag off, "no zone" describes SQL buckets only: the older
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, MAXYEAR, MINYEAR, timedelta, timezone
 from enum import Enum
@@ -101,6 +103,30 @@ def parse_zone(name: Any) -> ZoneInfo | None:
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError, OSError):
         return None
+
+
+#: A second check beside ``parse_zone`` that keeps quotes, backslashes and ``..`` out
+#: of SQL whatever the local tz database resolves.
+_ZONE_NAME_REGEX = re.compile(r"[A-Za-z0-9_+\-]+(?:/[A-Za-z0-9_+\-]+)*")
+
+
+def zone_sql_literal(
+    zone: ZoneInfo | str, engine_names: Mapping[str, str] | None = None
+) -> str:
+    """
+    ``zone`` as a quoted SQL literal, after checking that it is an IANA name.
+
+    :param engine_names: the name the database needs, where it differs
+    :raises ValueError: ``zone`` is not a valid IANA name
+    """
+    name = zone if isinstance(zone, str) else getattr(zone, "key", None)
+    if (
+        not isinstance(name, str)
+        or not _ZONE_NAME_REGEX.fullmatch(name)
+        or parse_zone(name) is None
+    ):
+        raise ValueError(f"Not a valid IANA time zone: {name!r}")
+    return f"'{(engine_names or {}).get(name, name)}'"
 
 
 #: Every name of UTC in the tz database. A zone at +00:00 today may have had another
