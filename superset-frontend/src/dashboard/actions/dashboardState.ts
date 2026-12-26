@@ -79,6 +79,11 @@ import {
   announceDeferred,
   read as readDeferredWrite,
 } from 'src/core/deferredWrites';
+import {
+  keepSaveWarnings,
+  readSaveWarnings,
+  SAVE_WARNING_TOAST,
+} from 'src/dashboard/util/saveWarnings';
 import { UPDATE_COMPONENTS_PARENTS_LIST } from './dashboardLayout';
 import {
   dashboardInfoChanged,
@@ -656,12 +661,16 @@ export function saveDashboardRequest(
         dispatch(saveDashboardRequestSuccess(lastModifiedTime));
       }
       dispatch(saveDashboardFinished());
+      keepSaveWarnings(readSaveWarnings(response.json));
       navigateTo(`/dashboard/${(response.json as JsonObject).result?.id}/`);
       dispatch(addSuccessToast(t('This dashboard was saved successfully.')));
       return response;
     };
 
     const onUpdateSuccess = (response: JsonObject): JsonObject => {
+      readSaveWarnings(response.json).forEach(warning => {
+        dispatch(addWarningToast(warning, SAVE_WARNING_TOAST));
+      });
       // A write the server accepted without applying. The body carries no
       // updated dashboard to sync local state from, and what viewers see is
       // unchanged. `Response.ok` is true for a 202, so without this the

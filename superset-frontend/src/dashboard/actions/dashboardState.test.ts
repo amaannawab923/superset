@@ -16,6 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { takeSaveWarnings } from 'src/dashboard/util/saveWarnings';
 import {
   Behavior,
   ChartMetadata,
@@ -695,6 +696,25 @@ test('Save As sends the cross-filter config with the copy and leaves the source 
     requestStub.mockRestore();
     getChartMetadataRegistry().remove(vizType);
   }
+});
+
+test('Save As keeps the warnings of the copy for the page it opens', async () => {
+  const getState = jest.fn(() => mockState) as unknown as () => any;
+  const dispatch: jest.Mock = jest.fn(action =>
+    typeof action === 'function' ? action(dispatch, getState) : action,
+  );
+  postStub.mockRestore();
+  postStub = jest.spyOn(SupersetClient, 'post').mockResolvedValue({
+    json: { result: { id: 999 }, warnings: ['Mixed time zones'] },
+  } as any);
+
+  await saveDashboardRequest(
+    newDashboardData,
+    1,
+    SAVE_TYPE_NEWDASHBOARD,
+  )(dispatch, getState);
+
+  await waitFor(() => expect(takeSaveWarnings()).toEqual(['Mixed time zones']));
 });
 
 test('asks before a Save As that would adjust time ranges', async () => {

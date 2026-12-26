@@ -19,12 +19,14 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from flask import g
 from pytest_mock import MockerFixture
 from sqlalchemy.orm.session import Session
 
 from superset import db, security_manager
 from superset.commands.dashboard.exceptions import DashboardNotFoundError
 from superset.dashboards.schemas import DashboardGetResponseSchema
+from superset.dashboards.timezone_guard import MIXED_ZONE_WARNINGS_KEY
 from superset.utils import json
 from tests.fixtures.time_range_policy import DEMO_GLOBAL, policy, set_limits_flag
 
@@ -1552,3 +1554,43 @@ def test_get_etag_tracks_the_callers_chart_access(
         "chart A",
         "chart B",
     ]
+
+
+@pytest.mark.parametrize(
+    ("command", "method", "path", "body"),
+    [
+        ("CreateDashboardCommand", "post", "", {"dashboard_title": "new"}),
+        ("UpdateDashboardCommand", "put", "{id}", {"dashboard_title": "new"}),
+        ("UpdateDashboardNativeFiltersCommand", "put", "{id}/filters", {"deleted": []}),
+        (
+            "CopyDashboardCommand",
+            "post",
+            "{id}/copy/",
+            {"dashboard_title": "copy", "json_metadata": "{}"},
+        ),
+    ],
+)
+def test_a_save_returns_time_zone_warnings(
+    client: Any,
+    dashboard_for_put: Any,
+    full_api_access: None,
+    mocker: MockerFixture,
+    command: str,
+    method: str,
+    path: str,
+    body: dict[str, Any],
+) -> None:
+    db.session.commit()
+    result: Any = [] if "Filters" in command else dashboard_for_put
+
+    def run() -> Any:
+        setattr(g, MIXED_ZONE_WARNINGS_KEY, ["mixed"])
+        return result
+
+    mocker.patch(
+        f"superset.dashboards.api.{command}"
+    ).return_value.run.side_effect = run
+    url = "/api/v1/dashboard/" + path.format(id=dashboard_for_put.id)
+    response = getattr(client, method)(url, json=body)
+    assert response.status_code in (200, 201), response.json
+    assert response.json["warnings"] == ["mixed"]

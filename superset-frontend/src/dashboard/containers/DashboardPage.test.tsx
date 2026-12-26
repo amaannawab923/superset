@@ -79,6 +79,7 @@ import {
   openVersionHistoryPanel,
   setVersionPreview,
 } from 'src/features/versionHistory/reducer';
+import { keepSaveWarnings } from 'src/dashboard/util/saveWarnings';
 import { DashboardPage } from './DashboardPage';
 
 const mockTheme = {
@@ -154,8 +155,14 @@ jest.mock('src/dashboard/containers/Dashboard', () => ({
   default: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 
+const mockAddWarningToast = jest.fn();
+
 jest.mock('src/components/MessageToasts/withToasts', () => ({
-  useToasts: () => ({ addDangerToast: jest.fn(), addSuccessToast: jest.fn() }),
+  useToasts: () => ({
+    addDangerToast: jest.fn(),
+    addSuccessToast: jest.fn(),
+    addWarningToast: mockAddWarningToast,
+  }),
 }));
 
 jest.mock('src/dashboard/util/injectCustomCss', () => ({
@@ -298,6 +305,14 @@ async function expectOnlyRunningQueriesStopped(
     expect((call.options as RequestInit).keepalive).toBe(true);
   }
 }
+
+test('a copy opens with the warnings of its save', async () => {
+  keepSaveWarnings(['one zone conflict']);
+  await renderDashboardWithChartQueries();
+  expect(mockAddWarningToast.mock.calls).toEqual([
+    ['one zone conflict', { duration: 0 }],
+  ]);
+});
 
 test('unmounting the dashboard aborts and stops only its in-flight chart queries', async () => {
   const { charts, unmount } = await renderDashboardWithChartQueries();

@@ -33,6 +33,7 @@ from superset.commands.dashboard.importers.v1.utils import (
     fit_imported_dashboard_defaults,
     import_dashboard,
     update_id_refs,
+    warn_for_mixed_zone_time_filters,
 )
 from superset.commands.database.importers.v1.utils import import_database
 from superset.commands.dataset.importers.v1.utils import import_dataset
@@ -268,6 +269,7 @@ class ImportAssetsCommand(BaseCommand):
 
         # import dashboards
         adjustments: list[TimeRangeAdjustment] = []
+        written_dashboards: list[Dashboard] = []
         for file_name, config in configs.items():
             if file_name.startswith("dashboards/"):
                 restore_dashboard_references(
@@ -329,6 +331,7 @@ class ImportAssetsCommand(BaseCommand):
                     # ``superset/models/helpers.py`` re. "attribute history
                     # events accumulated ... have been reset").
                     db.session.flush()
+                    written_dashboards.append(dashboard)
 
                 # Handle tags using import_tag function
                 if feature_flag_manager.is_feature_enabled("TAGGING_SYSTEM"):
@@ -358,6 +361,9 @@ class ImportAssetsCommand(BaseCommand):
                 )
 
         check_consent(adjustments, adjust_time_ranges, fingerprint)
+
+        for dashboard in written_dashboards:
+            warn_for_mixed_zone_time_filters(dashboard)
 
         # Remove all obsolete filter-box charts.
         for chart in charts:

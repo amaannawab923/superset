@@ -66,6 +66,10 @@ import {
 } from 'src/dashboard/actions/dashboardState';
 import getLocationHash from 'src/dashboard/util/getLocationHash';
 import { DASHBOARD_HEADER_ID } from 'src/dashboard/util/constants';
+import {
+  takeSaveWarnings,
+  SAVE_WARNING_TOAST,
+} from 'src/dashboard/util/saveWarnings';
 import { fetchTimeRangeLimits } from 'src/dashboard/actions/timeRangeLimits';
 import {
   fetchFilterValue,
@@ -277,7 +281,7 @@ export const DashboardPage: FC<PageProps> = ({
   const reduxTheme = useSelector(
     (state: RootState) => state.dashboardInfo.theme,
   );
-  const { addDangerToast } = useToasts();
+  const { addDangerToast, addWarningToast } = useToasts();
   const store = useStore<RootState>();
   // Leaving the dashboard (closing the tab, reloading, or navigating elsewhere
   // in the app, including to another dashboard) while charts are still
@@ -809,6 +813,12 @@ export const DashboardPage: FC<PageProps> = ({
     semanticDatasetsGeneration,
     status,
   ]);
+
+  useEffect(() => {
+    takeSaveWarnings().forEach(warning =>
+      addWarningToast(warning, SAVE_WARNING_TOAST),
+    );
+  }, [addWarningToast]);
 
   useEffect(() => {
     if (datasetsApiError) {

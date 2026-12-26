@@ -28,12 +28,14 @@ from superset.commands.exceptions import (
     ForbiddenError,
     ImportFailedError,
 )
+from superset.commands.importers.v1.import_warnings import add_import_warning
 from superset.commands.importers.v1.utils import (
     apply_extra_import_fields,
     find_existing_for_import,
 )
 from superset.daos.dashboard import DashboardDAO
 from superset.dashboards.filter_scope import remap_selected_layers
+from superset.dashboards.timezone_guard import find_time_filter_conflicts
 from superset.models.dashboard import Dashboard
 from superset.subjects.models import Subject
 from superset.time_range_limits.adjustments import (
@@ -672,3 +674,15 @@ def fit_imported_dashboard_defaults(
     ):
         raise TimeRangeDefaultsInvalidError(exceptions=[ValidationError(errors)])
     return changes
+
+
+def warn_for_mixed_zone_time_filters(dashboard: Dashboard) -> None:
+    """
+    Warn about each time filter that spans datasets in different zones.
+
+    Runs after the datasets, charts and chart membership are imported.
+    """
+    for conflict in find_time_filter_conflicts(dashboard) or []:
+        add_import_warning(
+            f"Dashboard {dashboard.dashboard_title!r}: {conflict.message}"
+        )

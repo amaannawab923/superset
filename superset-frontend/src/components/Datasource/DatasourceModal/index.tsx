@@ -50,6 +50,10 @@ import {
 import { withCertificationFields } from '../utils';
 import { mapSubjectValuesToIds } from 'src/features/subjects/SubjectPicker';
 import { announceIfDeferred } from 'src/core/deferredWrites';
+import {
+  readSaveWarnings,
+  SAVE_WARNING_TOAST,
+} from 'src/dashboard/util/saveWarnings';
 import type { DatasourceModalProps } from '../types';
 import { setDatasetCertification } from '../components/DatasourceEditor/datasetCertification';
 
@@ -139,6 +143,7 @@ export function buildExtraJsonObject(
 
 const DatasourceModal: FunctionComponent<DatasourceModalProps> = ({
   addSuccessToast,
+  addWarningToast,
   datasource,
   etag,
   onDatasourceSave,
@@ -363,6 +368,9 @@ const DatasourceModal: FunctionComponent<DatasourceModalProps> = ({
       setVersionEtag(response.headers.get('ETag') ?? undefined);
 
       addSuccessToast(t('The dataset has been saved'));
+      readSaveWarnings(saved.json).forEach(warning => {
+        addWarningToast(warning, SAVE_WARNING_TOAST);
+      });
       // eslint-disable-next-line no-param-reassign
       json.result.type = 'table';
       onDatasourceSave({

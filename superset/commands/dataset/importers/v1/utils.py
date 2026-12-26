@@ -80,6 +80,7 @@ from superset.connectors.sqla.partition_mapping import (
 from superset.constants import SKIP_VISIBILITY_FILTER_CLASSES
 from superset.daos.dataset import DatasetDAO, find_invalid_date_format_column
 from superset.daos.security import RLSDAO
+from superset.datasets.rls_timezone import report_moved_rls_boundary
 from superset.datasets.schemas import submitted_timezone
 from superset.exceptions import SupersetParseError, SupersetSecurityException
 from superset.extensions import feature_flag_manager
@@ -1273,6 +1274,8 @@ def _import_dataset(  # noqa: C901
         existing.catalog = config["catalog"]
         db.session.flush()
 
+    old_zone = existing.temporal_semantics.zone_name if existing is not None else None
+
     # import recursively to include columns and metrics
     try:
         dataset = SqlaTable.import_from_dict(
@@ -1345,6 +1348,10 @@ def _import_dataset(  # noqa: C901
 
     if dataset.id is None:
         db.session.flush()
+    if existing is not None and (
+        warning := report_moved_rls_boundary(dataset, old_zone)
+    ):
+        add_import_warning(warning)
 
     # A bundle can name a mapped column and still carry transforms on other
     # columns; the editor's client-side guard never runs here. Left in place, a

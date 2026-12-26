@@ -48,6 +48,11 @@ import {
 } from '@superset-ui/core';
 
 import withToasts from 'src/components/MessageToasts/withToasts';
+import { addWarningToast } from 'src/components/MessageToasts/actions';
+import {
+  readSaveWarnings,
+  SAVE_WARNING_TOAST,
+} from 'src/dashboard/util/saveWarnings';
 import {
   mapPickerValuesToSubjects,
   mapSubjectValuesToIds,
@@ -608,6 +613,9 @@ const PropertiesModal = ({
       })
         .then(
           response => {
+            readSaveWarnings(response.json).forEach(warning => {
+              dispatch(addWarningToast(warning, SAVE_WARNING_TOAST));
+            });
             if (announceIfDeferred(response, addSuccessToast)) {
               onHide();
               return;
