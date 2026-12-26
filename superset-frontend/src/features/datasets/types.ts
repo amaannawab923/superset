@@ -71,6 +71,8 @@ export type DatasetObject = {
   main_dttm_col: string;
   currency_code_column?: string;
   offset?: number;
+  // IANA time zone. Replaces `offset` when set.
+  timezone?: string | null;
   default_endpoint?: string;
   cache_timeout?: number;
   is_sqllab_view?: boolean;

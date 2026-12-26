@@ -636,7 +636,9 @@ start and midnight on the following day as the end.
 
 If a dataset stores its timestamps in UTC but people think about the data in a
 local timezone, give the dataset a timezone. Edit the dataset, open the
-**Settings** tab, and add a `"timezone"` key with an
+**Settings** tab, and choose a **Time zone**. If the field is not there, because
+your administrator has not enabled grouping in the dataset timezone, add a
+`"timezone"` key with an
 [IANA timezone name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones)
 to the **Extra** JSON field:
 
@@ -669,10 +671,9 @@ With a dataset timezone set:
 An unknown timezone name is ignored, and filters and displayed timestamps fall
 back to the dataset's **Hours offset**, if one is set. Time grains still group
 in UTC in this case, even on databases where an Hours offset with no dataset
-timezone is applied in SQL before grouping. If your administrator has enabled
-grouping in the dataset timezone and set a default timezone, that default applies
-instead. Double-check the name against the IANA list if buckets look off by a few
-hours.
+timezone is applied in SQL before grouping. A default timezone that your
+administrator has set does not apply instead. Double-check the name against the
+IANA list if buckets look off by a few hours.
 
 ### Drill By Categories in Mixed Charts
 

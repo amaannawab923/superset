@@ -352,6 +352,7 @@ test('flag off keeps the requests and body unchanged', async () => {
     'always_filter_main_dttm',
     'partition_column',
     'partition_mapped_column',
+    'timezone',
     'extra',
     'is_managed_externally',
     'metrics',

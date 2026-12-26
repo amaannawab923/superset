@@ -148,6 +148,14 @@ msgid "The canvas is ready. These parts of the dashboard have no canvas equivale
 msgstr ""
 
 #, python-format
+msgid "\"%s\" is an old name for this time zone."
+msgstr ""
+
+#, python-format
+msgid "\"%s\" is not a recognised IANA time zone."
+msgstr ""
+
+#, python-format
 msgid "\"%s\" is now the system dark theme"
 msgstr ""
 
@@ -1467,6 +1475,9 @@ msgstr ""
 
 #, python-format
 msgid "A soft-deleted dataset (uuid %(uuid)s) already references this table. Restore it via POST /api/v1/dataset/%(uuid)s/restore before uploading, or upload to a different table name."
+msgstr ""
+
+msgid "A time zone set on the dataset replaces the offset. Clear the Hours offset below to retire it."
 msgstr ""
 
 msgid "A timeout occurred while executing the query."
@@ -3350,6 +3361,9 @@ msgstr ""
 msgid "Bucket break points"
 msgstr ""
 
+msgid "Bucketing by time zone is not enabled on this instance."
+msgstr ""
+
 msgid "Bulk select"
 msgstr ""
 
@@ -4076,6 +4090,10 @@ msgid "Charts on these datasets are held to the dataset's limit."
 msgstr ""
 
 msgid "Charts per row"
+msgstr ""
+
+#, python-format
+msgid "Charts with a time grain fail while the time zone is %s, rather than being quietly bucketed in UTC. Choose UTC to use them."
 msgstr ""
 
 msgid "Check for sorting ascending"
@@ -9044,6 +9062,9 @@ msgstr ""
 msgid "Huge"
 msgstr ""
 
+msgid "IANA time zone used to bucket this dataset's time series and to interpret its time ranges. A zone chosen here belongs to this dataset, and choosing UTC overrides a non-UTC deployment default. Left unset, the dataset uses the deployment default time zone if one is configured, otherwise UTC moved by any Hours offset, regardless of the viewer's browser. Setting a zone also stops the legacy Hours offset from being applied."
+msgstr ""
+
 msgid "ID"
 msgstr ""
 
@@ -9127,6 +9148,9 @@ msgid "Ignore time"
 msgstr ""
 
 msgid "Ignore unrecognized fields and import the rest"
+msgstr ""
+
+msgid "Ignored while a Time zone applies to this dataset."
 msgstr ""
 
 msgid "Image (PNG) embedded in email"
@@ -9276,6 +9300,14 @@ msgid "Info"
 msgstr ""
 
 msgid "Inherit range from time filter"
+msgstr ""
+
+#, python-format
+msgid "Inherited from the deployment default (%s). Not stored on this dataset."
+msgstr ""
+
+#, python-format
+msgid "Inherited: %s"
 msgstr ""
 
 msgid "Initial tree depth"
@@ -9970,6 +10002,9 @@ msgid "Legacy"
 msgstr ""
 
 msgid "Legacy ISO values"
+msgstr ""
+
+msgid "Legacy setting. It still applies because no time zone resolves for this dataset. Set a Time zone above, then clear this to 0."
 msgstr ""
 
 msgid "Legend"
@@ -11521,6 +11556,9 @@ msgstr ""
 msgid "No time range fits the limits: the earliest start (%(earliest)s) is not before the latest end (%(latest)s). Ask an editor or admin to fix the limits."
 msgstr ""
 
+msgid "No time zone"
+msgstr ""
+
 msgid "No user registrations yet"
 msgstr ""
 
@@ -11660,6 +11698,9 @@ msgid "Not previewed yet"
 msgstr ""
 
 msgid "Not set"
+msgstr ""
+
+msgid "Not set (UTC)"
 msgstr ""
 
 msgid "Not triggered"
@@ -15138,6 +15179,13 @@ msgstr ""
 msgid "Set local theme for testing (preview only)"
 msgstr ""
 
+msgid "Set on this dataset."
+msgstr ""
+
+#, python-format
+msgid "Set on this dataset. Overrides the deployment default (%s)."
+msgstr ""
+
 msgid "Set refresh frequency for current session only."
 msgstr ""
 
@@ -15587,6 +15635,9 @@ msgid "Solid background"
 msgstr ""
 
 msgid "Some charts did not finish loading. The export may be incomplete."
+msgstr ""
+
+msgid "Some databases do not know this name, so charts can fail. Pick the current name of the same zone."
 msgstr ""
 
 msgid "Some existing alerts/reports conflict with the new configuration. Please update them first."
@@ -16510,6 +16561,10 @@ msgstr ""
 msgid "The Global Task Framework is not enabled. Set GLOBAL_TASK_FRAMEWORK=True in your feature flags to use @task. See https://superset.apache.org/docs/configuration/async-queries-celery for configuration details."
 msgstr ""
 
+#, python-format
+msgid "The Hours offset of %s is no longer applied."
+msgstr ""
+
 msgid "The Length filter requires a numeric value."
 msgstr ""
 
@@ -16861,6 +16916,10 @@ msgid "The default datetime column \"%s\" will be removed. Choose another defaul
 msgstr ""
 
 msgid "The deletion impact could not be determined. This dataset cannot be permanently deleted until the check succeeds."
+msgstr ""
+
+#, python-format
+msgid "The deployment default time zone (%s) applies to this dataset and replaces the offset. Clear the Hours offset below to retire it."
 msgstr ""
 
 msgid "The description can be displayed as widget headers in the dashboard view. Supports markdown."
@@ -18246,6 +18305,9 @@ msgstr ""
 msgid "This dataset is partitioned. Listing filter values without a time range reads every partition, so a time range is set by default. Clear it to list values from all time."
 msgstr ""
 
+msgid "This dataset's database engine cannot bucket by time zone."
+msgstr ""
+
 msgid "This defines the element to be plotted on the chart"
 msgstr ""
 
@@ -18603,6 +18665,9 @@ msgstr ""
 msgid "This will reorganize all metrics and columns into default folders. Any custom folders will be removed."
 msgstr ""
 
+msgid "This zone still applies to time ranges and time labels, and replaces the Hours offset, but time grains such as day are bucketed in UTC."
+msgstr ""
+
 msgid "Threshold"
 msgstr ""
 
@@ -18837,6 +18902,9 @@ msgstr ""
 
 #, python-format
 msgid "Time string is ambiguous. Please specify [%(human_readable)s ago] or [%(human_readable)s later]."
+msgstr ""
+
+msgid "Time zone"
 msgstr ""
 
 msgid "Time-series Period Pivot"

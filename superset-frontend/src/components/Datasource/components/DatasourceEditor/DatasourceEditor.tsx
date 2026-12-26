@@ -103,6 +103,13 @@ import {
   updateColumns,
 } from '../../utils';
 import DatasetUsageTab, { type UsageChart } from './components/DatasetUsageTab';
+import DatasetTimezoneField from './DatasetTimezoneField';
+import {
+  getDatasetTimezone,
+  getEffectiveTimezone,
+  isDatasetTimezoneEnabled,
+  isTimezoneFieldShown,
+} from './datasetTimezone';
 import {
   PartitionColumnFields,
   PartitionMappingSection,
@@ -221,6 +228,8 @@ interface DatasourceObject {
   datasource_type?: string;
   type?: string;
   offset?: number;
+  // IANA time zone. Replaces `offset` when set.
+  timezone?: string | null;
   cache_timeout?: number;
   normalize_columns?: boolean;
   always_filter_main_dttm?: boolean;
@@ -1230,6 +1239,15 @@ function DatasourceEditor({
   // erase the "just toggled" signal this baseline is used to detect.
   const [normalizeColumnsBaseline] = useState(
     propsDatasource.normalize_columns,
+  );
+  // Keeps the Hours offset field in place while its value is cleared or retyped.
+  const [hadOffset] = useState(() => !!Number(propsDatasource.offset));
+  // The same for the time zone field.
+  const [storedTimezone] = useState(() =>
+    getDatasetTimezone(
+      propsDatasource.timezone,
+      parseExtra(propsDatasource.extra),
+    ),
   );
   const [isEditMode, setIsEditMode] = useState(false);
   const [databaseColumns, setDatabaseColumns] = useState<Column[]>(
@@ -2859,6 +2877,85 @@ function DatasourceEditor({
     [datasource, onDatasourcePropChange, isSqla],
   );
 
+  const renderTimeShiftFields = useCallback(() => {
+    // Extra that is being edited as text may not be valid JSON.
+    const extra = isSqla ? parseExtra(datasource.extra) : undefined;
+    const timezone = getDatasetTimezone(datasource.timezone, extra);
+    const backend = datasource.database?.backend;
+    const showTimezone =
+      !!extra && isTimezoneFieldShown(timezone ?? storedTimezone, backend);
+
+    const setTimezone = (next: string | null) => {
+      // A copy left in `extra` would come back once the column is empty.
+      const { timezone: _legacy, ...restExtra } = extra ?? {};
+      onDatasourceChange({
+        ...datasource,
+        timezone: next,
+        extra: JSON.stringify(restExtra),
+      });
+    };
+
+    let offsetHint;
+    if (getEffectiveTimezone(timezone, backend)) {
+      offsetHint = (
+        <strong data-test="offset-ignored-hint">
+          {t('Ignored while a Time zone applies to this dataset.')}
+        </strong>
+      );
+    } else if (showTimezone && isDatasetTimezoneEnabled()) {
+      offsetHint = (
+        <strong data-test="offset-legacy-hint">
+          {t(
+            'Legacy setting. It still applies because no time zone resolves for this dataset. Set a Time zone above, then clear this to 0.',
+          )}
+        </strong>
+      );
+    }
+
+    return (
+      <>
+        {showTimezone && (
+          <DatasetTimezoneField
+            key={discardCancelCount}
+            timezone={timezone}
+            backend={backend}
+            offset={datasource.offset}
+            onChange={setTimezone}
+          />
+        )}
+        {/*
+          The time zone replaces the hours offset. A stored offset still applies
+          when no zone does, so it stays visible until it is cleared.
+        */}
+        {(!isDatasetTimezoneEnabled() ||
+          !showTimezone ||
+          hadOffset ||
+          !!Number(datasource.offset)) && (
+          <Field
+            fieldKey="offset"
+            label={t('Hours offset')}
+            control={<TextControl controlId="offset" />}
+            description={
+              <>
+                {t(
+                  'The number of hours, negative or positive, to shift the time column. This can be used to move UTC time to local time.',
+                )}
+                {offsetHint && <> {offsetHint}</>}
+              </>
+            }
+          />
+        )}
+      </>
+    );
+  }, [
+    datasource,
+    isSqla,
+    onDatasourceChange,
+    discardCancelCount,
+    hadOffset,
+    storedTimezone,
+  ]);
+
   const renderAdvancedFieldset = useCallback(
     () => (
       <Fieldset
@@ -2878,14 +2975,7 @@ function DatasourceEditor({
           )}
           control={<TextControl controlId="cache_timeout" />}
         />
-        <Field
-          fieldKey="offset"
-          label={t('Hours offset')}
-          control={<TextControl controlId="offset" />}
-          description={t(
-            'The number of hours, negative or positive, to shift the time column. This can be used to move UTC time to local time.',
-          )}
-        />
+        {renderTimeShiftFields()}
         {isSqla && (
           <Field
             fieldKey="template_params"
@@ -2938,6 +3028,7 @@ function DatasourceEditor({
       isSqla,
       normalizeColumnsBaseline,
       datasourceType,
+      renderTimeShiftFields,
     ],
   );
 
