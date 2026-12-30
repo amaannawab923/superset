@@ -50,6 +50,9 @@ function formatValue(
   ) {
     return [false, 'N/A'];
   }
+  if (value instanceof DateWithFormatter && value.utcOffset) {
+    return [false, String(value)];
+  }
   if (formatter) {
     try {
       // If formatter is a CurrencyFormatter, pass row context for AUTO mode

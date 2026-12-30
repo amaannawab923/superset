@@ -28,7 +28,7 @@ import {
   ColorSchemeEnum,
   getBasicColorStyle,
 } from '@superset-ui/chart-controls';
-import { render, screen } from '@superset-ui/core/spec';
+import { fireEvent, render, screen } from '@superset-ui/core/spec';
 import { withChartDisplayLabels } from 'src/dashboard/util/withChartDisplayLabels';
 import TableChart from '../src/TableChart';
 import { buildQuery } from '../src/buildQuery';
@@ -182,4 +182,38 @@ test('shows comparison columns for a chart with only percent metrics', () => {
     '△ %count': 0.25,
     '% %count': 0.5,
   });
+});
+
+const REPEATED_HOUR = {
+  data: ['2026-11-01T04:00Z', '2026-11-01T05:00Z', '2026-11-01T06:00Z'].map(
+    (time, n) => ({ ts: Date.parse(time), n }),
+  ),
+  colnames: ['ts', 'n'],
+  coltypes: [GenericDataType.Temporal, GenericDataType.Numeric],
+  column_timezones: { ts: 'America/New_York' },
+  instant_columns: ['ts'],
+};
+
+test('shows both passes of a repeated hour, and filters by their local time', () => {
+  const setDataMask = jest.fn();
+  const transformed = transformProps({
+    ...testData.basic,
+    rawFormData: {
+      ...testData.basic.rawFormData,
+      query_mode: QueryMode.Aggregate,
+      metrics: ['n'],
+      table_timestamp_format: '%H:%M',
+    },
+    queriesData: [{ ...testData.basic.queriesData[0], ...REPEATED_HOUR }],
+    emitCrossFilters: true,
+    hooks: { ...testData.basic.hooks, setDataMask },
+  });
+  render(<TableChart {...transformed} sticky={false} />);
+
+  expect(screen.getByText('00:00')).toBeInTheDocument();
+  expect(screen.getByText('01:00 -04:00')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('01:00 -05:00'));
+  expect(setDataMask.mock.lastCall[0].extraFormData.filters).toEqual([
+    expect.objectContaining({ col: 'ts', val: [Date.UTC(2026, 10, 1, 1)] }),
+  ]);
 });

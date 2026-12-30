@@ -176,12 +176,17 @@ const createCurrencyAwareFormatter = (
   };
 };
 
+const toFilterTime = (value: string, formatter: DateFormatter): number =>
+  'toWallTime' in formatter
+    ? formatter.toWallTime(Number(value))
+    : Number(value);
+
 const getDrillFilterValue = (
   value: string,
   formatter: DateFormatter | undefined,
 ): string | number => {
   if (formatter && value.trim() !== '' && Number.isFinite(Number(value))) {
-    return Number(value);
+    return toFilterTime(value, formatter);
   }
   return value;
 };
@@ -196,7 +201,7 @@ const getCrossFilterValue = (
     value.trim() !== '' &&
     Number.isFinite(Number(value))
   ) {
-    return Number(value);
+    return toFilterTime(value, formatter);
   }
   return value;
 };
@@ -257,6 +262,7 @@ export default function PivotTableChart(props: PivotTableProps) {
     dateFormatters,
     onContextMenu,
     timeGrainSqla,
+    timeGrainColumns,
     allowRenderHtml,
     rowLabelMaxWidth,
     defaultRowExpansionDepth = 0,
@@ -421,6 +427,12 @@ export default function PivotTableChart(props: PivotTableProps) {
     return [rows_, cols_];
   }, [combineMetric, groupbyColumns, groupbyRows, metricAxis, transposePivot]);
 
+  const getGrain = useCallback(
+    (key: string) =>
+      timeGrainColumns?.includes(key) ? { grain: timeGrainSqla } : {},
+    [timeGrainColumns, timeGrainSqla],
+  );
+
   const handleChange = useCallback(
     (filters: SelectedFiltersType) => {
       const filterKeys = Object.keys(filters);
@@ -457,6 +469,7 @@ export default function PivotTableChart(props: PivotTableProps) {
                     val: (val as DataRecordValue[]).map(value =>
                       getCrossFilterValue(value, formatter),
                     ) as (string | number | boolean)[],
+                    ...getGrain(key),
                   };
                 }),
         },
@@ -470,7 +483,7 @@ export default function PivotTableChart(props: PivotTableProps) {
         },
       });
     },
-    [dateFormatters, groupbyColumnsRaw, groupbyRowsRaw, setDataMask],
+    [dateFormatters, getGrain, groupbyColumnsRaw, groupbyRowsRaw, setDataMask],
   );
 
   const isActiveFilterValue = useCallback(
@@ -537,6 +550,7 @@ export default function PivotTableChart(props: PivotTableProps) {
                       val: (val as DataRecordValue[]).map(value =>
                         getCrossFilterValue(value, formatter),
                       ) as (string | number | boolean)[],
+                      ...getGrain(key),
                     };
                   }),
           },
@@ -554,6 +568,7 @@ export default function PivotTableChart(props: PivotTableProps) {
     },
     [
       dateFormatters,
+      getGrain,
       groupbyColumnsRaw,
       groupbyRowsRaw,
       isActiveFilterValue,
@@ -715,6 +730,9 @@ export default function PivotTableChart(props: PivotTableProps) {
             });
           });
         }
+        const [drillByCol, drillByVal] =
+          Object.entries(dataPoint ?? {})[0] ?? [];
+        const drillByFormatter = dateFormatters[drillByCol];
         onContextMenu(e.clientX, e.clientY, {
           drillToDetail: drillToDetailFilters,
           crossFilter: dataPoint
@@ -723,9 +741,13 @@ export default function PivotTableChart(props: PivotTableProps) {
           drillBy: dataPoint && {
             filters: [
               {
-                col: Object.keys(dataPoint)[0],
+                col: drillByCol,
                 op: '==',
-                val: Object.values(dataPoint)[0],
+                val:
+                  drillByFormatter && 'toWallTime' in drillByFormatter
+                    ? getDrillFilterValue(drillByVal, drillByFormatter)
+                    : drillByVal,
+                ...getGrain(drillByCol),
               },
             ],
             groupbyFieldName: rowKey ? 'groupbyRows' : 'groupbyColumns',
@@ -736,6 +758,7 @@ export default function PivotTableChart(props: PivotTableProps) {
     [
       cols,
       dateFormatters,
+      getGrain,
       getCrossFilterDataMask,
       onContextMenu,
       rows,

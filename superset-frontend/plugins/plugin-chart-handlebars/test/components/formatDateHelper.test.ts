@@ -17,6 +17,8 @@
  * under the License.
  */
 import Handlebars from 'handlebars';
+import { FeatureFlag } from '@superset-ui/core';
+import { extendedDayjs as dayjs } from '@superset-ui/core/utils/dates';
 
 // Importing the viewer registers the dayjs-backed `formatDate` override (#32960).
 // The end-to-end behavior (the bundling/minification regression) is covered by a
@@ -67,4 +69,20 @@ test('preserves the epoch-0 timestamp instead of falling back to now', () => {
 test('silently falls back to English for a locale that is not loaded', () => {
   // extendedDayjs only loads the `en` locale, so a non-English locale no-ops.
   expect(formatDate('MMMM', '2024-06-14', 'fr')).toBe('June');
+});
+
+test('keeps an epoch on the clock of the dataset in any browser time zone', () => {
+  const midnight = Date.UTC(2026, 11, 4);
+  const dateFormat = (value: unknown) =>
+    Handlebars.compile('{{dateFormat ts format="YYYY-MM-DD HH:mm"}}')({
+      ts: value,
+    });
+  const inBrowserZone = dayjs(midnight).format('YYYY-MM-DD HH:mm');
+  expect(dateFormat(midnight)).toBe(inBrowserZone);
+
+  window.featureFlags = { [FeatureFlag.DatasetTimezoneSqlBucketing]: true };
+  expect(dateFormat(midnight)).toBe('2026-12-04 00:00');
+  expect(formatDate('YYYY-MM-DD HH:mm', midnight)).toBe('2026-12-04 00:00');
+  expect(dateFormat('2026-12-04')).toBe('2026-12-04 00:00');
+  window.featureFlags = {};
 });

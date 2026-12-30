@@ -19,12 +19,17 @@
 import {
   ChartProps,
   DataRecord,
+  DataRecordValue,
+  DateWithFormatter,
   ensureIsArray,
   extractTimegrain,
+  FeatureFlag,
   getColumnLabel,
   getMetricLabel,
   getTimeFormatter,
   getTimeFormatterForGranularity,
+  isFeatureEnabled,
+  isPhysicalColumn,
   QueryFormData,
   SMART_DATE_ID,
   TimeFormats,
@@ -35,7 +40,12 @@ import {
   ConditionalFormattingConfig,
   getColorFormatters,
 } from '@superset-ui/chart-controls';
-import { DateFormatter, PivotTableQueryFormData, QueryData } from '../types';
+import {
+  DateFormatter,
+  InstantFormatter,
+  PivotTableQueryFormData,
+  QueryData,
+} from '../types';
 import { getResultAggregation } from './resultAggregation';
 import buildGroupbyCombinations, {
   additiveReducerFor,
@@ -53,6 +63,24 @@ function isNumeric(key: string, data: DataRecord[] = []) {
       record[key] === null ||
       record[key] === undefined ||
       typeof record[key] === 'number',
+  );
+}
+
+/** Shows the clock of `timezone`, with the UTC offset in an hour that repeats. */
+function getInstantFormatter(
+  timezone: string,
+  formatter: DateFormatter = getTimeFormatter(DATABASE_DATETIME),
+): InstantFormatter {
+  const toDate = (instant: number) =>
+    DateWithFormatter.fromInstant(instant, timezone, value =>
+      (formatter as (value: unknown) => string)(value),
+    );
+  return Object.assign(
+    (value: DataRecordValue) =>
+      typeof value === 'number'
+        ? String(toDate(value))
+        : (formatter as (value: DataRecordValue) => string)(value),
+    { toWallTime: (instant: number) => toDate(instant).getTime() },
   );
 }
 
@@ -191,7 +219,13 @@ export default function transformProps(chartProps: ChartProps<QueryFormData>) {
   const mainQuery = queriesData.reduce((main, query) =>
     query.colnames.length > main.colnames.length ? query : main,
   );
-  const { colnames, coltypes, detected_currency: detectedCurrency } = mainQuery;
+  const {
+    colnames,
+    coltypes,
+    detected_currency: detectedCurrency,
+    instant_columns: instantColumns,
+    column_timezones: timezones,
+  } = mainQuery;
   const {
     groupbyRows,
     groupbyColumns,
@@ -225,6 +259,18 @@ export default function transformProps(chartProps: ChartProps<QueryFormData>) {
   const { selectedFilters } = filterState;
   const granularity = extractTimegrain(rawFormData);
 
+  // Without the feature flag, a filter by a header matches the exact time.
+  const timeGrainColumns =
+    timeGrainSqla && isFeatureEnabled(FeatureFlag.DatasetTimezoneSqlBucketing)
+      ? [...ensureIsArray(groupbyRows), ...ensureIsArray(groupbyColumns)]
+          .filter(isPhysicalColumn)
+          .filter(
+            column =>
+              rawFormData.temporal_columns_lookup?.[column] ||
+              rawFormData.granularity_sqla === column,
+          )
+      : [];
+
   const dateFormatters = colnames
     .filter(
       (colname: string, index: number) =>
@@ -249,7 +295,12 @@ export default function transformProps(chartProps: ChartProps<QueryFormData>) {
         } else if (dateFormat) {
           formatter = getTimeFormatter(dateFormat);
         }
-        if (formatter) {
+        const timezone =
+          instantColumns?.includes(temporalColname) &&
+          timezones?.[temporalColname];
+        if (timezone) {
+          acc[temporalColname] = getInstantFormatter(timezone, formatter);
+        } else if (formatter) {
           acc[temporalColname] = formatter;
         }
         return acc;
@@ -310,6 +361,7 @@ export default function transformProps(chartProps: ChartProps<QueryFormData>) {
     dateFormatters,
     onContextMenu,
     timeGrainSqla,
+    timeGrainColumns,
     allowRenderHtml,
     rowLabelMaxWidth:
       typeof rowLabelMaxWidth === 'number' && rowLabelMaxWidth > 0

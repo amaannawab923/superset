@@ -560,3 +560,38 @@ test('zero-valued metric columns remain visible with the compatibility default',
   expect(labels.filter(label => label === 'B')).toHaveLength(2);
   expect(screen.getByText('$ 0')).toBeInTheDocument();
 });
+
+test('filters by the local time of an instant', () => {
+  const onContextMenu = jest.fn();
+  const instant = Date.UTC(2026, 10, 1, 6);
+  const wall = Date.UTC(2026, 10, 1, 1);
+  renderWithTheme(
+    <PivotTableChart
+      {...createProps({
+        data: toQueryData([{ ts: instant, value: 1 }], {
+          rows: ['ts'],
+          columns: [],
+        }),
+        groupbyRows: ['ts'],
+        timeGrainColumns: ['ts'],
+        timeGrainSqla: TimeGranularity.HOUR,
+        dateFormatters: {
+          ts: Object.assign(() => '01:00 -05:00', { toWallTime: () => wall }),
+        },
+        onContextMenu,
+      })}
+    />,
+  );
+  fireEvent.contextMenu(screen.getByText('01:00 -05:00'));
+  const [[, , filters]] = onContextMenu.mock.calls;
+  expect(filters.drillToDetail).toEqual([
+    expect.objectContaining({ val: wall, formattedVal: '01:00 -05:00' }),
+  ]);
+  const grain = TimeGranularity.HOUR;
+  expect(filters.drillBy.filters).toEqual([
+    { col: 'ts', op: '==', val: wall, grain },
+  ]);
+  expect(filters.crossFilter.dataMask.extraFormData.filters).toEqual([
+    { col: 'ts', op: 'IN', val: [wall], grain },
+  ]);
+});

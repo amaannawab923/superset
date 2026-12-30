@@ -39,3 +39,22 @@ test('retains the original input when the formatter is String', () => {
   const value = new DateWithFormatter('00:01:54');
   expect(String(value)).toBe('00:01:54');
 });
+
+test('shows an instant on the clock of a time zone, with an offset if the hour repeats', () => {
+  const dates = [4, 5, 6, 7].map(hour =>
+    DateWithFormatter.fromInstant(
+      Date.UTC(2026, 10, 1, hour),
+      'America/New_York',
+      formatter,
+    ),
+  );
+  expect(dates.map(String)).toEqual([
+    '00:00:00',
+    '01:00:00 -04:00',
+    '01:00:00 -05:00',
+    '02:00:00',
+  ]);
+  // The value stays the wall clock time, so a filter by either pass matches both.
+  expect(dates.map(date => date.getUTCHours())).toEqual([0, 1, 1, 2]);
+  expect(dates[1].input).toBe(dates[2].input);
+});

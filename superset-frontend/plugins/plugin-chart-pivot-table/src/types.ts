@@ -41,9 +41,15 @@ export interface PivotTableStylesProps {
 export type FilterType = Record<string, DataRecordValue>;
 export type SelectedFiltersType = Record<string, DataRecordValue[]>;
 
+/** Formats instants, which filters need as the time on the clock of the dataset. */
+export type InstantFormatter = ((value: DataRecordValue) => string) & {
+  toWallTime: (instant: number) => number;
+};
+
 export type DateFormatter =
   | TimeFormatter
   | NumberFormatter
+  | InstantFormatter
   | ((value: DataRecordValue) => string);
 export enum MetricsLayoutEnum {
   ROWS = 'ROWS',
@@ -129,6 +135,8 @@ interface PivotTableCustomizeProps {
     filters?: ContextMenuFilters,
   ) => void;
   timeGrainSqla?: TimeGranularity;
+  /** Columns grouped by the time grain, so that a filter by a header means a period. */
+  timeGrainColumns?: string[];
   time_grain_sqla?: TimeGranularity;
   granularity_sqla?: string;
   allowRenderHtml?: boolean;

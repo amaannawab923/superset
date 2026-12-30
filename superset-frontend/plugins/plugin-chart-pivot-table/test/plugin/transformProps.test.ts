@@ -17,10 +17,15 @@
  * under the License.
  */
 
-import { ChartProps, QueryFormData } from '@superset-ui/core';
+import { ChartProps, FeatureFlag, QueryFormData } from '@superset-ui/core';
+import { GenericDataType } from '@apache-superset/core/common';
 import { supersetTheme } from '@apache-superset/core/theme';
 import transformProps from '../../src/plugin/transformProps';
-import { MetricsLayoutEnum, QueryData } from '../../src/types';
+import {
+  InstantFormatter,
+  MetricsLayoutEnum,
+  QueryData,
+} from '../../src/types';
 
 const setDataMask = jest.fn();
 const formData = {
@@ -724,5 +729,65 @@ test.each([undefined, true, false])(
       'hideEmptyColumns',
       value !== false,
     );
+  },
+);
+
+const REPEATED_HOUR = {
+  data: ['2026-11-01T04:00Z', '2026-11-01T05:00Z', '2026-11-01T06:00Z'].map(
+    (time, n) => ({ ts: Date.parse(time), n }),
+  ),
+  colnames: ['ts', 'n'],
+  coltypes: [GenericDataType.Temporal, GenericDataType.Numeric],
+  column_timezones: { ts: 'America/New_York' },
+  instant_columns: ['ts'],
+};
+
+test('formats both passes of a repeated hour with their offset', () => {
+  const { dateFormatters, data } = transformProps(
+    new ChartProps<QueryFormData>({
+      ...chartProps,
+      formData: {
+        ...formData,
+        groupbyRows: ['ts'],
+        groupbyColumns: [],
+        metrics: ['n'],
+        dateFormat: '%H:%M',
+      },
+      queriesData: [REPEATED_HOUR],
+    }),
+  );
+  const formatter = dateFormatters.ts as InstantFormatter;
+  const instants = REPEATED_HOUR.data.map(({ ts }) => ts);
+  expect(instants.map(formatter)).toEqual([
+    '00:00',
+    '01:00 -04:00',
+    '01:00 -05:00',
+  ]);
+  // The rows keep the instants, so that the two passes stay two rows.
+  expect(data[0].data.map(({ ts }) => ts)).toEqual(instants);
+  expect(formatter.toWallTime(instants[2])).toBe(Date.UTC(2026, 10, 1, 1));
+});
+
+test.each([
+  [true, ['ts']],
+  [false, []],
+])(
+  'names the columns that a filter needs the time grain for: %s',
+  (flag, expected) => {
+    window.featureFlags = { [FeatureFlag.DatasetTimezoneSqlBucketing]: flag };
+    const { timeGrainColumns } = transformProps(
+      new ChartProps<QueryFormData>({
+        ...chartProps,
+        formData: {
+          ...formData,
+          groupbyRows: ['ts', 'other_ts'],
+          groupbyColumns: ['name'],
+          time_grain_sqla: 'P1D',
+          temporal_columns_lookup: { ts: true, unused: true },
+        },
+      }),
+    );
+    expect(timeGrainColumns).toEqual(expected);
+    window.featureFlags = {};
   },
 );

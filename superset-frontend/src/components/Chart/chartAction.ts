@@ -468,11 +468,15 @@ export const dynamicPluginControlsReady =
 const SEPARATES_REPEATED_HOURS = new Set<string>([
   VizType.Area,
   VizType.Bar,
+  VizType.BigNumber,
   VizType.Line,
   VizType.MixedTimeseries,
+  VizType.PivotTable,
   VizType.Scatter,
   VizType.SmoothLine,
   VizType.Step,
+  VizType.Table,
+  VizType.TableAgGrid,
   VizType.Timeseries,
 ]);
 
@@ -533,7 +537,9 @@ const v1ChartDataRequest = async (
     ...(asyncMode && { async_mode: true, tab_id: getTabId() }),
     ...(isFeatureEnabled(FeatureFlag.DatasetTimezoneSqlBucketing) &&
       resultFormat === 'json' &&
-      SEPARATES_REPEATED_HOURS.has(formData.viz_type ?? '') && {
+      SEPARATES_REPEATED_HOURS.has(formData.viz_type ?? '') &&
+      // The levels of a tree table come from requests of its own.
+      formData.query_mode !== 'tree' && {
         separate_repeated_hours: true,
       }),
   });

@@ -16,7 +16,12 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { ChartProps, SqlaFormData, VizType } from '@superset-ui/core';
+import {
+  ChartProps,
+  FeatureFlag,
+  SqlaFormData,
+  VizType,
+} from '@superset-ui/core';
 import { supersetTheme } from '@apache-superset/core/theme';
 import transformProps from '../../src/TimePivot/transformProps';
 import { EchartsTimePivotChartProps } from '../../src/TimePivot/types';
@@ -189,3 +194,12 @@ test('monthly data by year draws every line without null gaps', () => {
     Date.UTC(2005, 2, 1),
   ]);
 });
+
+test.each([true, false])(
+  'labels the axis in UTC and not in the time zone of the browser: %s',
+  flag => {
+    window.featureFlags = { [FeatureFlag.DatasetTimezoneSqlBucketing]: flag };
+    expect(transformProps(chartProps()).echartOptions.useUTC).toBe(flag);
+    window.featureFlags = {};
+  },
+);

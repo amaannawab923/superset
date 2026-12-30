@@ -97,3 +97,13 @@ test('starts a bucket longer than an hour at the first of two midnights', () => 
     }),
   ).toEqual([{ day: '2026-11-01 00:00:00-04:00', ts: '2026-11-01 00:00:00' }]);
 });
+
+test('keeps the offset of a repeated hour that a table shows', () => {
+  const ts = DateWithFormatter.fromInstant(
+    Date.parse('2026-11-01T06:00Z'),
+    NEW_YORK,
+  );
+  expect(
+    withUtcOffsets([{ ts }], { column_timezones: { ts: NEW_YORK } }),
+  ).toEqual([{ ts: '2026-11-01 01:00:00-05:00' }]);
+});

@@ -585,3 +585,27 @@ test('BigNumberWithTrendline should preserve static currency format', () => {
   // Static mode should always show £
   expect(transformed.headerFormatter(1000)).toContain('£');
 });
+
+test('tells the two passes of a repeated hour apart', () => {
+  const hours = [4, 5, 6, 7].map(hour => Date.UTC(2026, 10, 1, hour));
+  const { formatTime, trendLineData, timestamp } = transformProps({
+    ...generateProps(
+      hours.map((time, value) => ({ __timestamp: time, value })),
+      { showTrendLine: true, timeFormat: '%H:%M' },
+      {
+        column_timezones: { __timestamp: 'America/New_York' },
+        instant_columns: ['__timestamp'],
+      },
+    ),
+    rawFormData: { ...rawFormData, time_grain_sqla: undefined },
+  });
+  const places = trendLineData!.map(([place]) => place);
+  expect(places.map(place => formatTime!(place))).toEqual([
+    '00:00',
+    '01:00 -04:00',
+    '01:00 -05:00',
+    '02:00',
+  ]);
+  expect(new Set(places).size).toBe(4);
+  expect(timestamp).toBe(places[3]);
+});

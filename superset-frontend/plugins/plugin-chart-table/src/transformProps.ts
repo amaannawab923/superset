@@ -74,6 +74,8 @@ function isNumeric(key: string, data: DataRecord[] = []) {
 const processDataRecords = memoizeOne(function processDataRecords(
   data: DataRecord[] | undefined,
   columns: DataColumnMeta[],
+  instantColumns?: string[],
+  timezones?: Record<string, string>,
 ) {
   if (!data?.[0]) {
     return data || [];
@@ -88,9 +90,18 @@ const processDataRecords = memoizeOne(function processDataRecords(
       timeColumns.forEach(({ key, formatter }) => {
         // Convert datetime with a custom date class so we can use `String(...)`
         // formatted value for global search, and `date.getTime()` for sorting.
-        datum[key] = new DateWithFormatter(x[key], {
-          formatter: formatter as TimeFormatter,
-        });
+        const value = x[key];
+        const timezone = instantColumns?.includes(key) && timezones?.[key];
+        datum[key] =
+          timezone && typeof value === 'number'
+            ? DateWithFormatter.fromInstant(
+                value,
+                timezone,
+                formatter as TimeFormatter,
+              )
+            : new DateWithFormatter(value, {
+                formatter: formatter as TimeFormatter,
+              });
       });
       return datum;
     });
@@ -760,7 +771,12 @@ const transformProps = (
   ) {
     totalQuery = queriesData[queriesData.length - 1];
   }
-  const data = processDataRecords(baseQuery?.data, columns);
+  const data = processDataRecords(
+    baseQuery?.data,
+    columns,
+    baseQuery?.instant_columns,
+    baseQuery?.column_timezones,
+  );
   const comparisonData = processComparisonDataRecords(
     baseQuery?.data,
     columns,

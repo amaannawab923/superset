@@ -89,6 +89,9 @@ export const withUtcOffsets = <T extends Record<string, unknown>>(
       // An empty cell of a table is a date object around `null`.
       const isEmpty = value instanceof DateWithFormatter && value.input == null;
       const wall = value instanceof Date ? value.getTime() : value;
+      if (value instanceof DateWithFormatter && value.utcOffset) {
+        return [[column, `${asText(value.getTime())}${value.utcOffset}`]];
+      }
       return !isEmpty && typeof wall === 'number' && Number.isFinite(wall)
         ? [
             [

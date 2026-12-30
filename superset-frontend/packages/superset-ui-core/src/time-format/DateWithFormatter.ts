@@ -19,6 +19,11 @@
 import type { DataRecordValue } from '../query/types/QueryResponse';
 import type { TimeFormatFunction } from './types';
 import normalizeTimestamp from './utils/normalizeTimestamp';
+import {
+  formatUtcOffset,
+  getTimeZoneOffset,
+  getWallTimeOffsets,
+} from './utils/timeZoneOffset';
 
 /**
  * A missing date can arrive as either `null`/`undefined` or an empty string
@@ -43,9 +48,15 @@ export default class DateWithFormatter extends Date {
 
   input: DataRecordValue;
 
+  /** The UTC offset of a wall clock time in an hour that clocks repeat. */
+  utcOffset?: string;
+
   constructor(
     input: DataRecordValue,
-    { formatter = String }: { formatter?: TimeFormatFunction } = {},
+    {
+      formatter = String,
+      utcOffset,
+    }: { formatter?: TimeFormatFunction; utcOffset?: string } = {},
   ) {
     let value = input;
     // assuming timestamps without a timezone is in UTC time
@@ -57,7 +68,8 @@ export default class DateWithFormatter extends Date {
 
     this.input = input;
     this.formatter = formatter;
-    this.toString = (): string => {
+    this.utcOffset = utcOffset;
+    const format = (): string => {
       if (this.formatter === String) {
         return String(this.input);
       }
@@ -70,5 +82,27 @@ export default class DateWithFormatter extends Date {
       }
       return this.formatter ? this.formatter(this) : Date.toString.call(this);
     };
+    this.toString = () => (utcOffset ? `${format()} ${utcOffset}` : format());
+  }
+
+  /**
+   * The wall clock time of an instant, as if it were UTC, like the other times of a
+   * dataset with a time zone. So a filter by it covers both passes of a repeated hour,
+   * and only the text tells the two apart.
+   */
+  static fromInstant(
+    instant: number,
+    timezone: string,
+    formatter?: TimeFormatFunction,
+  ): DateWithFormatter {
+    const offset = getTimeZoneOffset(instant, timezone);
+    const wall = instant + offset;
+    return new DateWithFormatter(wall, {
+      formatter,
+      utcOffset:
+        getWallTimeOffsets(wall, timezone).length > 1
+          ? formatUtcOffset(offset)
+          : undefined,
+    });
   }
 }

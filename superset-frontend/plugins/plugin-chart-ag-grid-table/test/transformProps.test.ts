@@ -19,6 +19,9 @@
 import transformProps from '../src/transformProps';
 import { buildQueryUncached } from '../src/buildQuery';
 import { TableChartFormData, TableChartProps } from '../src/types';
+import type { ValueFormatterParams } from '@superset-ui/core/components/ThemedAgGridReact';
+import type { InputColumn } from '../src/types';
+import { formatColumnValue, valueFormatter } from '../src/utils/formatValue';
 import { GenericDataType } from '@apache-superset/core/common';
 import { ComparisonType, QueryMode } from '@superset-ui/core';
 import { BoundUnit } from '@superset-ui/chart-controls';
@@ -1051,4 +1054,33 @@ test('shows comparison columns for a chart with only percent metrics', () => {
     '△ %count': 0.25,
     '% %count': 0.5,
   });
+});
+
+const REPEATED_HOUR = {
+  data: ['2026-11-01T04:00Z', '2026-11-01T05:00Z', '2026-11-01T06:00Z'].map(
+    (time, n) => ({ ts: Date.parse(time), n }),
+  ),
+  colnames: ['ts', 'n'],
+  coltypes: [GenericDataType.Temporal, GenericDataType.Numeric],
+  column_timezones: { ts: 'America/New_York' },
+  instant_columns: ['ts'],
+};
+
+test('shows both passes of a repeated hour, and keeps their local time as the value', () => {
+  const props = createMockChartProps();
+  const { data, columns } = transformProps({
+    ...props,
+    rawFormData: { ...props.rawFormData, table_timestamp_format: '%H:%M' },
+    queriesData: [{ ...props.queriesData[0], ...REPEATED_HOUR }],
+  });
+  const column = columns.find(({ key }) => key === 'ts') as InputColumn;
+  const times = data.map(row => row.ts as unknown as Date);
+  const texts = ['00:00', '01:00 -04:00', '01:00 -05:00'];
+  expect(times.map(time => formatColumnValue(column, time)[1])).toEqual(texts);
+  expect(
+    times.map(value =>
+      valueFormatter({ value } as ValueFormatterParams, column),
+    ),
+  ).toEqual(texts);
+  expect(times.map(time => time.getUTCHours())).toEqual([0, 1, 1]);
 });

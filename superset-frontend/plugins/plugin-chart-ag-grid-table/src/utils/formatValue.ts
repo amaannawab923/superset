@@ -57,6 +57,9 @@ function formatValue(
   ) {
     return [false, 'N/A'];
   }
+  if (value instanceof DateWithFormatter && value.utcOffset) {
+    return [false, String(value)];
+  }
   if (formatter) {
     try {
       // If formatter is a CurrencyFormatter, pass row context for AUTO mode
@@ -107,6 +110,9 @@ export const valueFormatter = (
     value !== '' &&
     !(value instanceof DateWithFormatter && isEmptyDateInput(value.input))
   ) {
+    if (value instanceof DateWithFormatter && value.utcOffset) {
+      return String(value);
+    }
     // Mirror formatColumnValue: small numbers (|value| < 1) in numeric
     // columns use the column's small number format when one is set, so grid
     // cells match the drill-to-detail display instead of the plain number

@@ -18,6 +18,7 @@
  */
 import { t } from '@apache-superset/core/translation';
 import { styled } from '@apache-superset/core/theme';
+import { FeatureFlag, isFeatureEnabled } from '@superset-ui/core';
 import { SafeMarkdown } from '@superset-ui/core/components';
 import { extendedDayjs as dayjs } from '@superset-ui/core/utils/dates';
 import Handlebars from 'handlebars';
@@ -117,10 +118,18 @@ export const HandlebarsViewer = ({
   return <p>{t('Loading...')}</p>;
 };
 
+// Times on the clock of a dataset arrive as epoch numbers, as if they were UTC. The
+// time zone of the browser would move them.
+const parseDate = (value: any) =>
+  typeof value === 'number' &&
+  isFeatureEnabled(FeatureFlag.DatasetTimezoneSqlBucketing)
+    ? dayjs.utc(value)
+    : dayjs(value);
+
 //  usage: {{ dateFormat my_date format="MMMM YYYY" }}
 Handlebars.registerHelper('dateFormat', function (context, block) {
   const f = block.hash.format || 'YYYY-MM-DD';
-  return dayjs(context).format(f);
+  return parseDate(context).format(f);
 });
 
 // usage: {{  }}
@@ -165,7 +174,7 @@ HandlebarsGroupBy.register(Handlebars);
 // signature so existing templates keep rendering.
 Handlebars.registerHelper('formatDate', (formatString, date, localeString) => {
   const format = typeof formatString === 'string' ? formatString : '';
-  const instance = dayjs(date ?? new Date());
+  const instance = parseDate(date ?? new Date());
   // Handlebars always passes its options object as the final argument, so a
   // locale is only present when the caller supplied an explicit string.
   // Note: `extendedDayjs` only loads the `en` locale, so passing a non-English

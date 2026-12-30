@@ -43,6 +43,7 @@ import {
   TimeSeriesDatum,
 } from '../types';
 import { getDateFormatter, parseMetricValue, getOriginalLabel } from '../utils';
+import { getRepeatedHourAxis } from '../../utils/repeatedHours';
 import { getDefaultTooltip } from '../../utils/tooltip';
 import { Refs } from '../../types';
 
@@ -122,7 +123,7 @@ export default function transformProps(
   const granularity = extractTimegrain(rawFormData);
   const [
     {
-      data = [],
+      data: queryData = [],
       colnames = [],
       coltypes = [],
       from_dttm: fromDatetime,
@@ -157,6 +158,8 @@ export default function transformProps(
     : undefined;
 
   const xAxisLabel = getXAxisLabel(rawFormData) as string;
+  const repeatedHours = getRepeatedHourAxis([queriesData[0]], xAxisLabel);
+  const data = (repeatedHours?.data[0] ?? queryData) as typeof queryData;
   let trendLineData: TimeSeriesDatum[] | undefined;
   let percentChange = 0;
   let bigNumber = data.length === 0 ? null : data[0][metricName];
@@ -255,11 +258,13 @@ export default function transformProps(
     );
   }
 
-  const formatTime = getDateFormatter(
+  const formatMetricTime = getDateFormatter(
     timeFormat,
     granularity,
     metricEntry?.d3format,
   );
+  const formatTime =
+    repeatedHours?.withOffset(formatMetricTime) ?? formatMetricTime;
 
   if (trendLineData && timeRangeFixed && fromDatetime) {
     const toDatetimeOrToday = toDatetime ?? Date.now();
@@ -287,12 +292,16 @@ export default function transformProps(
     currencyCodeColumn,
     detectedCurrency,
   );
-  const xAxisFormatter = getXAxisFormatter(timeFormat);
+  const baseXAxisFormatter = getXAxisFormatter(timeFormat);
+  const xAxisFormatter =
+    repeatedHours && baseXAxisFormatter
+      ? repeatedHours.withOffset(baseXAxisFormatter)
+      : baseXAxisFormatter;
   const yAxisFormatter =
     metricColtype === GenericDataType.Temporal ||
     metricColtype === GenericDataType.String ||
     forceTimestampFormatting
-      ? formatTime
+      ? formatMetricTime
       : numberFormatter;
 
   const lineWidth = 2;

@@ -19,7 +19,9 @@
 import {
   getMetricLabel,
   getNumberFormatter,
+  FeatureFlag,
   getTimeFormatter,
+  isFeatureEnabled,
   JsonObject,
   SMART_DATE_VERBOSE_ID,
 } from '@superset-ui/core';
@@ -123,6 +125,8 @@ export default function transformProps(
     theme.sizeUnit * 8 + Math.max(legendRows - 1, 0) * legendRowHeight;
 
   const echartOptions: EChartsCoreOption = {
+    // Times on the clock of a dataset arrive as if they were UTC.
+    useUTC: isFeatureEnabled(FeatureFlag.DatasetTimezoneSqlBucketing),
     grid: {
       top: gridTop,
       bottom: theme.sizeUnit * 8,

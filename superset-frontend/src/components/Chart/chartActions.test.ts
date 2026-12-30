@@ -460,17 +460,26 @@ test.each([
   ['mixed_timeseries', 'json', true, true],
   ['echarts_timeseries_line', 'json', false, undefined],
   ['echarts_timeseries_line', 'csv', true, undefined],
-  ['table', 'json', true, undefined],
+  ['table', 'json', true, true],
+  ['ag-grid-table', 'json', true, true],
+  ['ag-grid-table', 'json', true, undefined, 'tree'],
+  ['pivot_table_v2', 'json', true, true],
+  ['big_number', 'json', true, true],
+  ['handlebars', 'json', true, undefined],
 ])(
   'asks for both repeated hours: %s as %s with the flag %s',
-  async (vizType, resultFormat, flag, expected) => {
+  async (vizType, resultFormat, flag, expected, queryMode = 'aggregate') => {
     (
       global as unknown as { featureFlags: Record<string, boolean> }
     ).featureFlags = { [FeatureFlag.DatasetTimezoneSqlBucketing]: flag };
     await runChartActionTest(
       async () => {
         await actions.getChartDataRequest({
-          formData: { ...fakeMetadata, viz_type: vizType } as QueryFormData,
+          formData: {
+            ...fakeMetadata,
+            viz_type: vizType,
+            query_mode: queryMode,
+          } as unknown as QueryFormData,
           resultFormat,
         });
         const { body } = fetchMock.callHistory.calls(MOCK_URL)[0].options;
