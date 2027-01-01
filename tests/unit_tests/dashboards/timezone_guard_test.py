@@ -495,8 +495,11 @@ def change_zone(mocker: MockerFixture) -> Callable[..., tuple[list[str], Any]]:
         table: SqlaTable, dashboards: list[Any], **properties: Any
     ) -> tuple[list[str], Any]:
         command = UpdateDatasetCommand(table.id, properties)
-        command._model = table
-        mocker.patch.object(command, "validate")
+        mocker.patch.object(
+            command,
+            "_validated_model_and_properties",
+            return_value=(table, dict(command._properties)),
+        )
         dao = mocker.patch("superset.commands.dataset.update.DatasetDAO")
         dao.get_related_objects.return_value = {"dashboards": dashboards}
         dao.get_dashboards_with_datasets.side_effect = lambda ids: [
