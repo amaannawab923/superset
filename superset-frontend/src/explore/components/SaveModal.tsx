@@ -704,7 +704,7 @@ const SaveModal = ({
 
   const loadDashboards = useCallback(
     async (search: string, page: number, pageSize: number) => {
-      const queryParams = rison.encode({
+      const queryParams = rison.encode_uri({
         columns: ['id', 'dashboard_title'],
         filters: [
           {
